@@ -37,9 +37,10 @@ const SCHEMA = {
           confidence: { type: 'number', description: '0..1' },
           kind: { type: 'string', enum: ['shot', 'deflect', 'hit'] },
           look: { type: 'string', enum: ['red', 'green', 'blue', 'yellow', 'purple', 'white'] },
-          from: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
-          to: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
-          via: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+          // The structured-output schema only allows minItems 0 or 1, so "exactly two numbers" is said in words.
+          from: { type: 'array', items: { type: 'number' }, description: 'Exactly two numbers [x, y], normalised 0..1.' },
+          to: { type: 'array', items: { type: 'number' }, description: 'Exactly two numbers [x, y], normalised 0..1.' },
+          via: { type: 'array', items: { type: 'number' }, description: 'Exactly two numbers [x, y], normalised 0..1 (repeat "to" when not a deflect).' },
           dur: { type: 'number' },
           note: { type: 'string' },
         },

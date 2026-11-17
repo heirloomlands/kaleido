@@ -6,6 +6,13 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["C:/Users/Alex/Documents/Kaleido/server/index.js"],
       "port": 4848
+    },
+    {
+      "name": "kaleido-preview",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["C:/Users/Alex/Documents/Kaleido/server/index.js"],
+      "port": 4849,
+      "env": { "PORT": "4849" }
     }
   ]
 }

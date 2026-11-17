@@ -87,11 +87,22 @@ export function buildCommands(spec) {
   add('comp.new', { name: spec.name, width: W, height: H, frameRate: spec.fps, duration: r2(spec.duration), background: '#000000' });
   add('file.import', { paths: [spec.video], addToComp: true });
   let n = 0;
-  const beam = (name, t0, t1, a, b, look, cue) => {
+  const crop = spec.crop || [0, 0, 1, 1];
+  const inCrop = (p) => p[0] >= crop[0] && p[0] <= crop[2] && p[1] >= crop[1] && p[1] <= crop[3];
+  const beam = (name, t0, t1, a0, b0, look, cue) => {
+    // Bolts only live inside the picture: the path is cut to the crop (Liang–Barsky) and its timing cut with it,
+    // so a bolt coming from a black margin or from off-frame appears at the picture's edge at the right moment.
+    const u = clipSegment(a0, b0, crop);
+    if (!u) return;
+    const [u0, u1] = u;
+    const lerp = (p, q, s) => [p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s];
+    const a = lerp(a0, b0, u0), b = lerp(a0, b0, u1);
+    const s0 = t0 + (t1 - t0) * u0, s1 = t0 + (t1 - t0) * u1;
+    t0 = s0; t1 = Math.max(s0 + 0.02, s1);
     n++;
     const L = LOOKS[look] || LOOKS.red;
     const k = H / 720;                                                   // the looks were tuned at 720p
-    const thick = r2((cue.thickness || 12) * k), len = cue.length || 14;
+    const thick = r2((cue.thickness || 12) * k), len = Math.min(100, r2((cue.length || 14) / Math.max(0.05, u1 - u0)));
     add('layer.newSolid', { name, color: '#000000', width: W, height: H });
     add('layer.setBlendMode', { layers: ['#1'], mode: 'Add' });
     add('layer.timing', { layers: ['#1'], in: r2(Math.max(0, t0 - 0.02)), out: r2(Math.min(spec.duration, t1 + 0.06)) });
@@ -109,6 +120,7 @@ export function buildCommands(spec) {
     g('colors', 1); g('colorA', hex(L.glow)); g('colorB', hex(L.outside)); g('colorLooping', 0);
   };
   const spark = (name, t, at, look, size) => {
+    if (!inCrop(at)) return;
     const L = LOOKS[look] || LOOKS.red;
     add('layer.newShape', { kind: 'ellipse', name, size: [size, size], fill: L.inside, position: px(at) });
     add('layer.setBlendMode', { layers: ['#1'], mode: 'Add' });
@@ -123,12 +135,14 @@ export function buildCommands(spec) {
   };
   for (const c of spec.cues || []) {
     if (c.skip) continue;
-    const t0 = Math.max(0, c.t), dur = Math.max(0.08, c.dur || 0.28), t1 = t0 + dur;
+    // t = start, t + dur = landing / deflect, t + dur + out = the ricochet's end (deflects only)
+    const t0 = Math.max(0, c.t), dur = Math.max(0.01, c.dur || 0.28), t1 = t0 + dur;
+    const out = Math.max(0.01, c.out || dur * 0.8);
     const tag = String(c.id ?? n + 1).padStart(2, '0');
     if (c.kind === 'deflect' && c.via) {
       beam(`Bolt ${tag}`, t0, t1, c.from, c.to, c.look, c);
       spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.06));
-      beam(`Bolt ${tag} ricochet`, t1, t1 + dur * 0.8, c.to, c.via, c.look, c);
+      beam(`Bolt ${tag} ricochet`, t1, t1 + out, c.to, c.via, c.look, c);
     } else if (c.kind === 'hit') {
       beam(`Bolt ${tag}`, t0, t1, c.from, c.to, c.look, c);
       spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.05));
@@ -137,6 +151,18 @@ export function buildCommands(spec) {
     }
   }
   return cmds;
+}
+
+/** The part [u0, u1] of the segment a→b that lies inside rect [x0, y0, x1, y1], or null when none of it does. */
+export function clipSegment(a, b, rect) {
+  let u0 = 0, u1 = 1;
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  for (const [p, q] of [[-dx, a[0] - rect[0]], [dx, rect[2] - a[0]], [-dy, a[1] - rect[1]], [dy, rect[3] - a[1]]]) {
+    if (p === 0) { if (q < 0) return null; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > u1) return null; if (r > u0) u0 = r; } else { if (r < u0) return null; if (r < u1) u1 = r; }
+  }
+  return u1 - u0 > 1e-4 ? [u0, u1] : null;
 }
 
 /** Write the command list as an args file and have effectcraft-cli build + save the project. */

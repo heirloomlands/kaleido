@@ -13,7 +13,8 @@ const KINDS = { shot: 'Shot (flies through)', hit: 'Hit (lands with a spark)', d
 let S = null;
 
 export async function mount(el) {
-  S = { status: null, videos: [], video: null, cues: [], sel: -1, tab: new URLSearchParams(location.hash.split('?')[1] || '').get('tab') || 'edit', comp: null, raf: 0, scanning: false, sens: 1, aim: null, plan: null, jobs: new Map(), watchers: new Map(), look: 'red', name: '' };
+  S = { status: null, videos: [], video: null, cues: [], sel: -1, tab: new URLSearchParams(location.hash.split('?')[1] || '').get('tab') || 'edit', comp: null, raf: 0, scanning: false, sens: 1, aim: null, plan: null, jobs: new Map(), watchers: new Map(), look: 'red', name: '',
+    crop: [0, 0, 1, 1], crops: new Map(), view: null, listTop: 0, adding: false, folder: null, filter: '' };
   el.append(
     h('div.page-head', h('div.eyebrow.prism', 'tool 05'), h('h2', 'Saber Cut'),
       h('p', 'Blaster fire for your lightsaber videos. The sound gets scanned for shots, you aim each bolt on the frame, Claude checks the plan against the picture, and EffectCraft renders the beams, glow and sparks.')),
@@ -22,7 +23,16 @@ export async function mount(el) {
   );
   await refresh();
   render();
-  return () => { cancelAnimationFrame(S.raf); for (const stop of S.watchers.values()) stop(); S.hidden?.remove(); S = null; };
+  return () => { saveSheet(); cancelAnimationFrame(S.raf); for (const stop of S.watchers.values()) stop(); S.hidden?.remove(); S = null; };
+}
+// Each video's cue sheet is kept in this browser, so switching videos (or coming back tomorrow) loses nothing.
+const SHEETS_KEY = 'kaleido.saber.sheets';
+function loadSheets() { try { return JSON.parse(localStorage.getItem(SHEETS_KEY) || '{}') || {}; } catch { return {}; } }
+function saveSheet() {
+  if (!S?.video) return;
+  const all = loadSheets();
+  all[S.video.id] = { cues: S.cues.map((c) => ({ ...c, traits: undefined })), name: S.name, at: Date.now() };
+  try { localStorage.setItem(SHEETS_KEY, JSON.stringify(all)); } catch { /* storage off: the sheet lives for this visit only */ }
 }
 async function refresh() {
   try { S.status = await api.get('/api/saber/status'); S.videos = await api.get('/api/saber/videos'); } catch (e) { toast(e.message, 'bad'); }
@@ -30,8 +40,15 @@ async function refresh() {
 function render() {
   const body = document.getElementById('sb-body'); if (!body) return;
   document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === S.tab));
+  const listFocused = document.activeElement?.id === 'sb-videos';
   clear(body);
-  if (S.tab === 'edit') body.append(editTab());
+  if (S.tab === 'edit') {
+    body.append(editTab());
+    // the video list keeps its place (and the keyboard) across the re-render a pick causes
+    const list = document.getElementById('sb-videos');
+    if (list) { list.scrollTop = S.listTop; revealRow(list); if (listFocused) list.focus({ preventScroll: true }); }
+    paintCues();
+  }
   if (S.tab === 'projects') body.append(projectsTab());
   if (S.tab === 'connect') body.append(connectTab());
   if (S.tab === 'how') body.append(howTab());
@@ -56,19 +73,77 @@ function videoCard() {
   zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) upload(f); });
   const pick = h('input', { type: 'file', accept: 'video/*', hidden: true, onchange: (e) => e.target.files[0] && upload(e.target.files[0]) });
   zone.addEventListener('click', () => pick.click());
-  return h('div.card', h('div.card-head', h('h3', h('span.step', '1'), 'The video'), button('rescan', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: async () => { S.videos = await api.get('/api/saber/videos?rescan=1'); render(); } })),
-    h('div.tracklist#sb-videos', { style: { maxHeight: '220px' } }, S.videos.length ? S.videos.map((v) => h('div.trow', { class: S.video?.id === v.id ? 'on' : '', onclick: () => pickVideo(v) }, h('div.tt', h('b', v.title), h('small', `${v.folder} · ${fmtBytes(v.size)}`)), h('div.meta', h('span', v.ext.slice(1))))) : h('p.muted', `No videos found under ${(S.status?.videoFolders || []).join(', ') || 'the Videos folders'}. Drop one below, or add folders on the Connect tab.`)),
-    zone, pick);
+  const list = h('div.tracklist#sb-videos', { tabindex: 0, title: 'Click a video, then ↑ / ↓ to step through the list', style: { maxHeight: '220px' }, onscroll: (e) => { S.listTop = e.target.scrollTop; }, onkeydown: onListKey });
+  paintVideoList(list);
+  return h('div.card', h('div.card-head', h('h3', h('span.step', '1'), 'The video'),
+    button(S.adding ? 'done adding' : '+ add from folders', { shape: 'leaf', kind: S.adding ? 'primary' : 'ghost', size: 'sm', onclick: () => { S.adding = !S.adding; render(); } })),
+    list, S.adding ? addPanel() : null, zone, pick);
+}
+function paintVideoList(list = document.getElementById('sb-videos')) {
+  if (!list) return;
+  list.replaceChildren(...(S.videos.length ? S.videos.map((v) => h('div.trow', { class: S.video?.id === v.id ? 'on' : '', title: v.file, onclick: () => { if (S.video?.id !== v.id) pickVideo(v); } },
+    h('div.tt', h('b', v.title), h('small', `${v.folder} · ${fmtBytes(v.size)}`)),
+    h('div.meta', h('span', v.ext.slice(1)), h('button.sb-forget', { title: 'Take it off this list (the file itself stays put)', onclick: (e) => { e.stopPropagation(); forgetVideo(v); } }, '✕')))) :
+    [h('p.muted', 'The videos you work on in Saber Cut stay listed here. Add one from your video folders, or drop one below.')]));
+}
+function onListKey(e) {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  if (!S.videos.length) return;
+  const i = S.videos.findIndex((v) => v.id === S.video?.id);
+  const j = i < 0 ? 0 : clamp(i + (e.key === 'ArrowDown' ? 1 : -1), 0, S.videos.length - 1);
+  if (j !== i) pickVideo(S.videos[j]);
+}
+/** Scrolls the list just enough to show the picked row (never the page). */
+function revealRow(list) {
+  const row = list.querySelector('.trow.on'); if (!row) return;
+  const lr = list.getBoundingClientRect(), rr = row.getBoundingClientRect();
+  if (rr.top < lr.top) list.scrollTop -= lr.top - rr.top + 4;
+  else if (rr.bottom > lr.bottom) list.scrollTop += rr.bottom - lr.bottom + 4;
+  S.listTop = list.scrollTop;
+}
+function addPanel() {
+  const box = h('div.tracklist.sb-addlist', { style: { maxHeight: '240px' } }, h('p.muted', 'Looking through your video folders…'));
+  const q = h('input.input', { placeholder: 'filter by name or folder', value: S.filter, oninput: (e) => { S.filter = e.target.value; paintAdd(box); } });
+  const load = async (rescan) => {
+    box.replaceChildren(h('p.muted', rescan ? 'Rescanning…' : 'Looking through your video folders…'));
+    try { S.folder = await api.get(`/api/saber/videos/folders${rescan ? '?rescan=1' : ''}`); paintAdd(box); } catch (e) { box.replaceChildren(h('p.bad', e.message)); }
+  };
+  if (S.folder) paintAdd(box); else load(false);
+  return h('div.sb-add',
+    h('p.muted', `Everything in ${(S.status?.videoFolders || []).join(', ') || 'your video folders'} (change the folders on the Connect tab). Click one to add it to your list.`),
+    h('div.row', q, button('rescan', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: () => load(true) })), box);
+}
+function paintAdd(box) {
+  const mine = new Set(S.videos.map((v) => v.id)), f = S.filter.trim().toLowerCase();
+  const list = (S.folder || []).filter((v) => !mine.has(v.id) && (!f || `${v.title} ${v.folder}`.toLowerCase().includes(f)));
+  box.replaceChildren(...(list.length ? list.slice(0, 400).map((v) => h('div.trow', { title: v.file, onclick: () => addVideo(v) }, h('div.tt', h('b', v.title), h('small', `${v.folder} · ${fmtBytes(v.size)}`)), h('div.meta', h('span.k', '+ add'))))
+    : [h('p.muted', f ? 'Nothing matches that.' : 'Every video in those folders is already on your list.')]));
+}
+async function addVideo(v) {
+  try {
+    const r = await api.post('/api/saber/videos', { id: v.id });
+    S.videos = r.videos; S.listTop = 0;
+    const mine = S.videos.find((x) => x.id === r.id);
+    if (mine) pickVideo(mine); else render();
+  } catch (e) { toast(e.message, 'bad'); }
+}
+async function forgetVideo(v) {
+  try { const r = await api.del(`/api/saber/videos/${v.id}`); S.videos = r.videos; paintVideoList(); toast(`${v.title} is off the list. The file was not touched.`); } catch (e) { toast(e.message, 'bad'); }
 }
 async function upload(file) {
   toast(`Copying ${file.name}…`);
   try {
     const r = await new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('PUT', `/api/saber/upload/${encodeURIComponent(file.name)}`); x.onload = () => { try { const b = JSON.parse(x.responseText); x.status < 300 ? resolve(b) : reject(new Error(b.error)); } catch (e) { reject(e); } }; x.onerror = () => reject(new Error('upload failed')); x.send(file); });
-    S.videos = await api.get('/api/saber/videos'); const v = S.videos.find((x) => x.id === r.id); render(); if (v) pickVideo(v);
+    S.videos = await api.get('/api/saber/videos'); S.listTop = 0; const v = S.videos.find((x) => x.id === r.id); if (v) pickVideo(v); else render();
   } catch (e) { toast(e.message, 'bad'); }
 }
 function pickVideo(v) {
-  S.video = v; S.cues = []; S.sel = -1; S.plan = null; S.comp = null; S.name = `${v.title} saber cut`;
+  saveSheet();
+  const saved = loadSheets()[v.id];
+  S.video = v; S.cues = saved?.cues || []; S.sel = -1; S.aim = null; S.plan = null; S.comp = null; S.view = null; S.project = null;
+  S.name = saved?.name || `${v.title} saber cut`;
+  S.crop = S.crops.get(v.id) || [0, 0, 1, 1];
   render();
 }
 function stageCard() {
@@ -79,39 +154,96 @@ function stageCard() {
   S.videoEl = video; S.over = over;
   if (!S.hidden) { S.hidden = h('video', { preload: 'auto', muted: true, hidden: true, crossOrigin: 'anonymous' }); document.body.append(S.hidden); }
   S.hidden.src = video.src;
-  video.addEventListener('loadedmetadata', () => { S.comp = { width: video.videoWidth, height: video.videoHeight, fps: 30, duration: video.duration }; sizeOver(); paintMeta(); });
-  const t = h('span.readout#sb-time', '0:00.0');
+  const id = S.video.id;
+  video.addEventListener('loadedmetadata', () => {
+    S.comp = { width: video.videoWidth, height: video.videoHeight, fps: S.comp?.fps || 30, duration: video.duration }; sizeOver(); paintMeta(); paintCues();
+    if (!S.crops.has(id)) detectBars(id).then((c) => { S.crops.set(id, c); if (S?.video?.id === id) { S.crop = c; paintMeta(); } }).catch(() => {});
+  });
+  // The real frame rate, measured from the frames the browser presents while playing (so frame steps are exact).
+  if (video.requestVideoFrameCallback) {
+    const gaps = []; let prev = null;
+    const tick = (_now, md) => {
+      if (S?.videoEl !== video) return;
+      if (prev != null) { const d = md.mediaTime - prev; if (d > 0.004 && d < 0.1) gaps.push(d); }
+      prev = md.mediaTime;
+      if (gaps.length >= 24) { gaps.sort((a, b) => a - b); const fps = 1 / gaps[gaps.length >> 1]; const std = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 120].reduce((a, b) => (Math.abs(b - fps) < Math.abs(a - fps) ? b : a)); if (S.comp) { S.comp.fps = std; paintMeta(); } return; }
+      video.requestVideoFrameCallback(tick);
+    };
+    video.requestVideoFrameCallback(tick);
+  }
+  const t = h('span.readout#sb-time', '0:00.000');
   const seek = h('input.xf#sb-seek', { type: 'range', min: 0, max: 1000, value: 0, oninput: (e) => { if (video.duration) video.currentTime = (e.target.value / 1000) * video.duration; } });
-  video.addEventListener('timeupdate', () => { if (video.duration) { seek.value = Math.round((video.currentTime / video.duration) * 1000); t.textContent = fmtTimeMs(video.currentTime); } });
+  const showTime = () => { if (video.duration) { seek.value = Math.round((video.currentTime / video.duration) * 1000); t.textContent = `${fmtT(video.currentTime)} · f${Math.round(video.currentTime * fpsOf())}`; } };
+  video.addEventListener('timeupdate', showTime); video.addEventListener('seeked', showTime);
   over.addEventListener('pointerdown', onStage);
   over.addEventListener('pointermove', onStageMove);
-  over.addEventListener('pointerup', () => { S.drag = null; });
+  over.addEventListener('pointerup', () => { if (S.drag) saveSheet(); S.drag = null; });
   cancelAnimationFrame(S.raf); S.raf = requestAnimationFrame(drawOverlay);
-  const timeline = h('canvas.sb-timeline#sb-timeline', { onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); if (video.duration) video.currentTime = ((e.clientX - r.left) / r.width) * video.duration; } });
+  const timeline = h('canvas.sb-timeline#sb-timeline', { onpointerdown: onTimelineDown, onpointermove: onTimelineMove, onpointerup: onTimelineUp, onwheel: onTimelineWheel, ondblclick: () => { S.view = null; } });
   return h('div.card', h('div.card-head', h('h3', h('span.step', '2'), S.video.title), h('span.muted#sb-meta', 'reading…')),
     stage,
     h('div.sb-transport',
       h('button.gbtn.big.play', { onclick: () => (video.paused ? video.play() : video.pause()) }, '▶ / ❚❚'),
-      h('button.gbtn.sm', { onclick: () => { video.pause(); video.currentTime = Math.max(0, video.currentTime - 1 / 30); }, title: 'One frame back' }, '◀'),
-      h('button.gbtn.sm', { onclick: () => { video.pause(); video.currentTime = Math.min(video.duration, video.currentTime + 1 / 30); }, title: 'One frame on' }, '▶'),
+      h('button.gbtn.sm', { onclick: () => { video.pause(); video.currentTime = Math.max(0, video.currentTime - 1 / fpsOf()); }, title: 'One frame back' }, '◀'),
+      h('button.gbtn.sm', { onclick: () => { video.pause(); video.currentTime = Math.min(video.duration, video.currentTime + 1 / fpsOf()); }, title: 'One frame on' }, '▶'),
       seek, t,
       h('label.toggle', h('input', { type: 'checkbox', checked: true, onchange: (e) => { S.previewOff = !e.target.checked; } }), 'preview bolts'),
     ),
     timeline,
-    h('p.muted.sb-aimhelp#sb-aimhelp', 'Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust.'),
+    h('p.muted.sb-aimhelp#sb-aimhelp', 'Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
   );
 }
-function paintMeta() { const m = document.getElementById('sb-meta'); if (m && S.comp) m.textContent = `${S.comp.width}×${S.comp.height} · ${fmtTimeMs(S.comp.duration)}`; }
+function paintMeta() {
+  const m = document.getElementById('sb-meta'); if (!m || !S.comp) return;
+  const c = S.crop, bars = c[0] > 0 || c[1] > 0 || c[2] < 1 || c[3] < 1;
+  m.textContent = `${S.comp.width}×${S.comp.height} · ${fmtTimeMs(S.comp.duration)} · ${S.comp.fps} fps${bars ? ` · black bars found, bolts stay inside the ${Math.round((c[2] - c[0]) * S.comp.width)}×${Math.round((c[3] - c[1]) * S.comp.height)} picture` : ''}`;
+}
+const fpsOf = () => S?.comp?.fps || 30;
+const fmtT = (s) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return `${m}:${(s % 60).toFixed(3).padStart(6, '0')}`; };
+/** Where the picture sits inside the stage (a <video> letterboxes to fit), in the units of w × h. */
+function contentRect(w, h2) {
+  const v = S.videoEl, vw = v?.videoWidth || w, vh = v?.videoHeight || h2, k = Math.min(w / vw, h2 / vh);
+  return { x: (w - vw * k) / 2, y: (h2 - vh * k) / 2, w: vw * k, h: vh * k };
+}
+/**
+ * Finds black bars burned into the footage itself: a few frames are sampled and any edge rows/columns that stay
+ * black in all of them are margin, not picture. Returns the picture as [x0, y0, x1, y1] fractions of the frame.
+ */
+async function detectBars(id) {
+  const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.crossOrigin = 'anonymous'; v.src = `/api/saber/stream/${id}`;
+  try {
+    await new Promise((res, rej) => { v.addEventListener('loadeddata', res, { once: true }); v.addEventListener('error', () => rej(new Error('no video')), { once: true }); });
+    const cw = 160, ch = Math.max(8, Math.round((160 * v.videoHeight) / v.videoWidth));
+    const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch; const g = cv.getContext('2d', { willReadFrequently: true });
+    const cols = new Uint32Array(cw), rows = new Uint32Array(ch); let frames = 0;
+    for (const f of [0.12, 0.3, 0.5, 0.7, 0.88]) {
+      await seekTo(v, f * v.duration); g.drawImage(v, 0, 0, cw, ch); frames++;
+      const d = g.getImageData(0, 0, cw, ch).data;
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) { const i = (y * cw + x) * 4; if (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 > 26) { cols[x]++; rows[y]++; } }
+    }
+    // a column/row is picture when more than 2 % of its sampled pixels are not black (compression noise stays below that)
+    const isPic = (n, len) => n > len * frames * 0.02;
+    const span = (arr, len) => { let a = 0, b = arr.length - 1; while (a < arr.length && !isPic(arr[a], len)) a++; while (b > a && !isPic(arr[b], len)) b--; return [a / arr.length, (b + 1) / arr.length]; };
+    const [x0, x1] = span(cols, ch), [y0, y1] = span(rows, cw);
+    const c = [x0 < 0.02 ? 0 : x0, y0 < 0.02 ? 0 : y0, x1 > 0.98 ? 1 : x1, y1 > 0.98 ? 1 : y1];
+    return c[2] - c[0] < 0.3 || c[3] - c[1] < 0.3 ? [0, 0, 1, 1] : c;   // a dark video, not bars
+  } finally { v.removeAttribute('src'); v.load(); }
+}
 function sizeOver() {
   const v = S.videoEl, o = S.over; if (!v || !o) return;
   const r = v.getBoundingClientRect(); const dpr = Math.min(2, devicePixelRatio || 1);
   o.width = Math.round(r.width * dpr); o.height = Math.round(r.height * dpr); o.style.width = r.width + 'px'; o.style.height = r.height + 'px';
 }
-function stageXY(e) { const r = S.over.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)]; }
+/** A pointer position as fractions of the video frame (not the stage), so points can sit out in the margins too. */
+function stageXY(e) {
+  const r = S.over.getBoundingClientRect(), cr = contentRect(r.width, r.height);
+  return [clamp((e.clientX - r.left - cr.x) / cr.w, -cr.x / cr.w, (r.width - cr.x) / cr.w), clamp((e.clientY - r.top - cr.y) / cr.h, -cr.y / cr.h, (r.height - cr.y) / cr.h)];
+}
 function onStage(e) {
   const c = S.cues[S.sel]; if (!c) { toast('Select a cue first (or scan to find some)', ''); return; }
   const p = stageXY(e);
-  const near = (q) => q && Math.hypot((q[0] - p[0]) * S.over.width, (q[1] - p[1]) * S.over.height) < 18 * (devicePixelRatio || 1);
+  const r = S.over.getBoundingClientRect(), cr = contentRect(r.width, r.height);
+  const near = (q) => q && Math.hypot((q[0] - p[0]) * cr.w, (q[1] - p[1]) * cr.h) < 14;
   if (near(c.from)) { S.drag = 'from'; return; } if (near(c.to)) { S.drag = 'to'; return; } if (near(c.via)) { S.drag = 'via'; return; }
   if (!c.from || S.aim === 'from') { c.from = p; S.aim = 'to'; }
   else if (!c.to || S.aim === 'to') { c.to = p; S.aim = c.kind === 'deflect' ? 'via' : null; }
@@ -128,7 +260,8 @@ function drawOverlay() {
   if (o.width === 0 || Math.abs(o.getBoundingClientRect().width - v.getBoundingClientRect().width) > 2) sizeOver();
   const g = o.getContext('2d'), W = o.width, H = o.height, now = v.currentTime;
   g.clearRect(0, 0, W, H);
-  const P = (p) => [p[0] * W, p[1] * H];
+  const cr = contentRect(W, H), cp = S.crop;
+  const P = (p) => [cr.x + p[0] * cr.w, cr.y + p[1] * cr.h];
   const bolt = (a, b, p, rgb, k) => {   // a bolt at progress p (0..1) along a→b, length ~14 % of the path
     const len = 0.14, p0 = Math.max(0, p - len), [ax, ay] = P(a), [bx, by] = P(b);
     const x0 = ax + (bx - ax) * p0, y0 = ay + (by - ay) * p0, x1 = ax + (bx - ax) * p, y1 = ay + (by - ay) * p;
@@ -137,15 +270,21 @@ function drawOverlay() {
     g.strokeStyle = `rgba(${rgb},.9)`; g.lineWidth = 10 * k; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
     g.strokeStyle = 'rgba(255,255,255,.95)'; g.lineWidth = 4 * k; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
   };
-  const spark = (at, p, rgb) => { const [x, y] = P(at), r = (10 + p * 70) * (H / 720); g.fillStyle = `rgba(${rgb},${0.8 * (1 - p)})`; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); g.fillStyle = `rgba(255,255,255,${0.9 * (1 - p)})`; g.beginPath(); g.arc(x, y, r * 0.4, 0, Math.PI * 2); g.fill(); };
-  const k = H / 720;
+  const spark = (at, p, rgb) => { if (at[0] < cp[0] || at[0] > cp[2] || at[1] < cp[1] || at[1] > cp[3]) return; const [x, y] = P(at), r = (10 + p * 70) * (cr.h / 720); g.fillStyle = `rgba(${rgb},${0.8 * (1 - p)})`; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); g.fillStyle = `rgba(255,255,255,${0.9 * (1 - p)})`; g.beginPath(); g.arc(x, y, r * 0.4, 0, Math.PI * 2); g.fill(); };
+  const k = cr.h / 720;
+  // bolts and sparks only exist inside the picture: black margins (letterbox or burned-in bars) hide them
+  g.save(); g.beginPath();
+  const [px0, py0] = P([cp[0], cp[1]]), [px1, py1] = P([cp[2], cp[3]]);
+  g.rect(px0, py0, px1 - px0, py1 - py0); g.clip();
   if (!S.previewOff) for (const c of S.cues) {
     if (c.skip || !c.from || !c.to) continue;
-    const rgb = LOOK_RGB[c.look] || LOOK_RGB.red, dur = c.dur || 0.28;
-    if (now >= c.t && now <= c.t + dur) bolt(c.from, c.to, (now - c.t) / dur, rgb, k);
-    if ((c.kind === 'hit' || c.kind === 'deflect') && now >= c.t + dur && now <= c.t + dur + 0.16) spark(c.to, (now - c.t - dur) / 0.16, rgb);
-    if (c.kind === 'deflect' && c.via && now >= c.t + dur && now <= c.t + dur * 1.8) bolt(c.to, c.via, (now - c.t - dur) / (dur * 0.8), rgb, k);
+    const rgb = LOOK_RGB[c.look] || LOOK_RGB.red, T = times(c);
+    if (now >= T.s && now <= T.m) bolt(c.from, c.to, (now - T.s) / Math.max(1e-3, T.m - T.s), rgb, k);
+    if ((c.kind === 'hit' || c.kind === 'deflect') && now >= T.m && now <= T.m + 0.16) spark(c.to, (now - T.m) / 0.16, rgb);
+    if (c.kind === 'deflect' && c.via && now >= T.m && now <= T.e) bolt(c.to, c.via, (now - T.m) / Math.max(1e-3, T.e - T.m), rgb, k);
   }
+  g.restore();
+  if (cp[0] > 0 || cp[1] > 0 || cp[2] < 1 || cp[3] < 1) { g.setLineDash([3, 5]); g.strokeStyle = 'rgba(244,239,230,.25)'; g.lineWidth = 1; g.strokeRect(px0 + 0.5, py0 + 0.5, px1 - px0 - 1, py1 - py0 - 1); g.setLineDash([]); }
   // the selected cue's path and handles
   const c = S.cues[S.sel];
   if (c && (c.from || c.to)) {
@@ -164,9 +303,101 @@ function drawOverlay() {
     if (tl.width !== Math.round(tw * dpr)) { tl.width = Math.round(tw * dpr); tl.height = Math.round(th * dpr); }
     const tg = tl.getContext('2d'); tg.setTransform(dpr, 0, 0, dpr, 0, 0); tg.clearRect(0, 0, tw, th);
     tg.fillStyle = 'rgba(244,239,230,.06)'; tg.fillRect(0, 0, tw, th);
-    S.cues.forEach((q, i) => { const x = (q.t / v.duration) * tw; tg.fillStyle = q.skip ? 'rgba(244,239,230,.25)' : `rgb(${LOOK_RGB[q.look] || LOOK_RGB.red})`; tg.fillRect(x - 1, i === S.sel ? 0 : th * 0.3, i === S.sel ? 3 : 2, i === S.sel ? th : th * 0.7); });
-    tg.fillStyle = '#fff'; tg.fillRect((now / v.duration) * tw - 1, 0, 2, th);
+    const [va, vb] = viewSpan(), X = (s) => ((s - va) / (vb - va)) * tw;
+    // frame ticks once zoomed in far enough to tell frames apart
+    const fpx = tw / ((vb - va) * fpsOf());
+    if (fpx >= 5) { tg.fillStyle = 'rgba(244,239,230,.14)'; for (let f = Math.ceil(va * fpsOf()); f / fpsOf() <= vb; f++) tg.fillRect(Math.round(X(f / fpsOf())), th - 5, 1, 5); }
+    S.cues.forEach((q, i) => {
+      const T = times(q), on = i === S.sel, x0 = X(T.s), x1 = X(T.e), xm = X(T.m);
+      if (x1 < -8 || x0 > tw + 8) return;
+      const col = q.skip ? 'rgba(244,239,230,.3)' : `rgba(${LOOK_RGB[q.look] || LOOK_RGB.red},${on ? 1 : 0.75})`;
+      const y0 = on ? 4 : th * 0.35, hh = on ? th - 8 : th * 0.45;
+      tg.globalAlpha = on ? 0.45 : 0.3; tg.fillStyle = col; tg.fillRect(x0, y0, Math.max(2, x1 - x0), hh); tg.globalAlpha = 1;
+      tg.fillStyle = col; tg.fillRect(x0 - 1, y0, 2, hh);
+      if (q.kind === 'deflect') tg.fillRect(xm - 1, y0, 2, hh);
+      if (q.kind !== 'shot' || on) tg.fillRect(x1 - 1, y0, 2, hh);
+      if (on) {   // grab handles
+        tg.fillStyle = '#f4efe6';
+        for (const x of q.kind === 'deflect' ? [x0, xm, x1] : [x0, x1]) tg.fillRect(x - 3, th / 2 - 6, 6, 12);
+      }
+    });
+    tg.fillStyle = '#fff'; tg.fillRect(X(now) - 1, 0, 2, th);
+    if (S.view) { tg.fillStyle = 'rgba(244,239,230,.55)'; tg.font = '10px sans-serif'; tg.textBaseline = 'top'; tg.fillText(`${fmtT(va)} – ${fmtT(vb)}`, 4, 2); }
   }
+}
+
+// ---------------------------------------------------------------------------------------------------- cue timing
+// A cue has a start (t), a landing / deflect point (t + dur) and, for a deflect, an end (t + dur + out).
+// Shots and hits end where they land, so they have just a start and an end.
+const r3 = (n) => Math.round(n * 1000) / 1000;
+function times(c) {
+  const s = c.t, m = c.t + (c.dur || 0.28);
+  return { s, m, e: c.kind === 'deflect' ? m + (c.out || (c.dur || 0.28) * 0.8) : m };
+}
+/** Moves one of a cue's times (s, m, e) or the whole cue ('move', to a new start) without letting them cross. */
+function setTime(c, which, v) {
+  const T = times(c), f = 1 / fpsOf(), D = S.comp?.duration || S.videoEl?.duration || 1e9, dfl = c.kind === 'deflect';
+  if (!Number.isFinite(v)) return;
+  if (which === 'move') { const d = clamp(v - T.s, -T.s, D - T.e); T.s += d; T.m += d; T.e += d; }
+  else if (which === 's') T.s = clamp(v, 0, (dfl ? T.m : T.e) - f);
+  else if (which === 'm') T.m = clamp(v, T.s + f, T.e - f);
+  else if (which === 'e') { T.e = clamp(v, (dfl ? T.m : T.s) + f, D); if (!dfl) T.m = T.e; }
+  c.t = r3(T.s); c.dur = r3(T.m - T.s); if (dfl) c.out = r3(T.e - T.m);
+  c.edited = true;
+}
+/** Keeps the sheet in time order after a retime, with the same cue still selected. */
+function commitTiming(c) {
+  S.cues.sort((a, b) => a.t - b.t); S.sel = S.cues.indexOf(c); paintCues();
+}
+const snap = (s) => Math.round(s * fpsOf()) / fpsOf();
+function showAt(s) { const v = S.videoEl; if (!v) return; v.pause(); v.currentTime = clamp(s, 0, v.duration || s); }
+
+// the timeline: zoom with the wheel, drag a cue's handles to retime it, drag its body to move it, click to seek
+function viewSpan() {
+  const D = S.videoEl?.duration || 1;
+  if (!S.view) return [0, D];
+  return [Math.max(0, S.view[0]), Math.min(D, S.view[1])];
+}
+function tlTime(e) { const r = e.currentTarget.getBoundingClientRect(), [a, b] = viewSpan(); return a + clamp((e.clientX - r.left) / r.width, 0, 1) * (b - a); }
+function onTimelineDown(e) {
+  const v = S.videoEl; if (!v?.duration) return;
+  const el = e.currentTarget, r = el.getBoundingClientRect(), [a, b] = viewSpan(), X = (s) => ((s - a) / (b - a)) * r.width, x = e.clientX - r.left;
+  el.setPointerCapture(e.pointerId);
+  const t = tlTime(e);
+  const sel = S.cues[S.sel];
+  if (sel) {   // a handle of the selected cue?
+    const T = times(sel);
+    const hits = (sel.kind === 'deflect' ? ['s', 'm', 'e'] : ['s', 'e']).map((k) => [k, Math.abs(X(T[k]) - x)]).filter(([, d]) => d <= 7).sort((p, q) => p[1] - q[1]);
+    if (hits.length) { S.tdrag = { cue: sel, which: hits[0][0] }; return; }
+  }
+  // the body of a cue: select it and get ready to move it
+  const i = S.cues.findIndex((q) => { const T = times(q); return x >= X(T.s) - 3 && x <= X(T.e) + 3; });
+  if (i >= 0) { select(i); S.tdrag = { cue: S.cues[i], which: 'move', grab: t - S.cues[i].t, x0: x, moved: false, t }; return; }
+  S.tdrag = { which: 'seek' }; showAt(t);
+}
+function onTimelineMove(e) {
+  const d = S.tdrag; if (!d) { const el = e.currentTarget, sel = S.cues[S.sel]; if (sel && S.videoEl?.duration) { const r = el.getBoundingClientRect(), [a, b] = viewSpan(), x = e.clientX - r.left, T = times(sel); el.style.cursor = (sel.kind === 'deflect' ? [T.s, T.m, T.e] : [T.s, T.e]).some((s) => Math.abs(((s - a) / (b - a)) * r.width - x) <= 7) ? 'ew-resize' : 'pointer'; } return; }
+  const t = tlTime(e);
+  if (d.which === 'seek') { showAt(t); return; }
+  if (d.which === 'move') {
+    if (!d.moved && Math.abs(e.clientX - e.currentTarget.getBoundingClientRect().left - d.x0) < 4) return;
+    d.moved = true; setTime(d.cue, 'move', snap(t - d.grab)); showAt(d.cue.t); return;
+  }
+  setTime(d.cue, d.which, snap(t)); showAt(times(d.cue)[d.which]);
+}
+function onTimelineUp() {
+  const d = S.tdrag; S.tdrag = null; if (!d) return;
+  if (d.which === 'move' && !d.moved) { showAt(d.t); return; }
+  if (d.cue) { commitTiming(d.cue); saveSheet(); }
+}
+function onTimelineWheel(e) {
+  const D = S.videoEl?.duration; if (!D) return;
+  e.preventDefault();
+  const [a, b] = viewSpan(), r = e.currentTarget.getBoundingClientRect(), u = clamp((e.clientX - r.left) / r.width, 0, 1), at = a + u * (b - a);
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { const shift = (e.deltaX / r.width) * (b - a); const na = clamp(a + shift, 0, D - (b - a)); S.view = [na, na + (b - a)]; return; }
+  const span = clamp((b - a) * (e.deltaY > 0 ? 1.25 : 0.8), 8 / fpsOf(), D);
+  if (span >= D - 1e-6) { S.view = null; return; }
+  const na = clamp(at - u * span, 0, D - span); S.view = [na, na + span];
 }
 
 // ---------------------------------------------------------------------------------------------------- detection
@@ -245,7 +476,7 @@ async function scanVideo() {
 function seekTo(v, t) { return new Promise((res) => { const done = () => { v.removeEventListener('seeked', done); res(); }; v.addEventListener('seeked', done); v.currentTime = t; }); }
 /** First guesses: shots come in from the left or the right edge, aimed at the middle. Claude or you refine them. */
 function autoAim() {
-  S.cues.forEach((c, i) => { if (!c.from) { const left = i % 2 === 0; c.from = [left ? 0 : 1, 0.45 + Math.random() * 0.2]; c.to = [0.5 + (left ? 0.05 : -0.05), 0.45]; if (c.kind === 'deflect') c.via = [left ? 1 : 0, 0.05]; } });
+  S.cues.forEach((c, i) => { if (!c.from) { const left = i % 2 === 0; c.from = [left ? S.crop[0] : S.crop[2], 0.45 + Math.random() * 0.2]; c.to = [0.5 + (left ? 0.05 : -0.05), 0.45]; if (c.kind === 'deflect') c.via = [left ? 1 : 0, 0.05]; } });
   renumber();
 }
 
@@ -259,27 +490,53 @@ function cuesCard() {
 }
 function paintCues() {
   const box = document.getElementById('sb-cues'); if (!box) return;
-  renumber(); clear(box);
+  const top = box.querySelector('.sb-cuelist')?.scrollTop || 0;
+  renumber(); clear(box); saveSheet();
   if (!S.cues.length) { box.append(h('p.muted', 'No cues yet. Scan the sound, or add one by hand at the current frame.')); return; }
+  box.append(cueRows());
+  box.querySelector('.sb-cuelist').scrollTop = top;
+}
+/** The timing editor of the selected cue: each time can be typed, stepped a frame at a time, or set to the playhead. */
+function timingRow(c) {
+  const T = times(c), dfl = c.kind === 'deflect', f = 1 / fpsOf();
+  const apply = (k, v) => { setTime(c, k, v); showAt(k === 'move' ? c.t : times(c)[k]); commitTiming(c); };
+  const field = (k, label, tip) => h('div.sb-tf', { title: tip },
+    h('button.sb-tl', { onclick: () => showAt(T[k]), title: 'Show this frame' }, label),
+    h('button.gbtn.sm', { onclick: () => apply(k, snap(T[k]) - f), title: 'One frame earlier' }, '◀'),
+    h('input.input', { type: 'number', step: 'any', min: 0, value: T[k].toFixed(3), onchange: (e) => apply(k, Number(e.target.value)) }),
+    h('button.gbtn.sm', { onclick: () => apply(k, snap(T[k]) + f), title: 'One frame later' }, '▶'),
+    h('button.gbtn.sm', { onclick: () => apply(k, S.videoEl?.currentTime ?? T[k]), title: 'Set to the frame showing now' }, '⌖'));
+  return h('div.sb-timing',
+    field('s', 'Start', 'When the bolt appears'),
+    dfl ? field('m', 'Deflect', 'When it meets the blade and bounces off') : null,
+    field('e', c.kind === 'hit' ? 'Impact' : 'End', c.kind === 'hit' ? 'When it lands (the spark)' : dfl ? 'When the ricochet is gone' : 'When it reaches B'),
+    h('div.sb-tf', { title: 'Slide the whole cue, keeping its length' }, h('span.sb-tl', 'Move'),
+      h('button.gbtn.sm', { onclick: () => apply('move', snap(c.t) - f) }, '◀'),
+      h('span.sb-len', `${Math.round((T.e - T.s) * fpsOf())} fr · ${(T.e - T.s).toFixed(3)} s`),
+      h('button.gbtn.sm', { onclick: () => apply('move', snap(c.t) + f) }, '▶')));
+}
+function cueRows() {
   const looks = S.status?.looks || {};
-  box.append(h('div.sb-cuelist', S.cues.map((c, i) => h('div.sb-cue', { class: `${i === S.sel ? 'on' : ''} ${c.skip ? 'skip' : ''}`, style: { '--dc': `rgb(${LOOK_RGB[c.look] || LOOK_RGB.red})` }, onclick: (e) => { if (e.target.closest('select, input, button')) return; select(i); } },
+  return (h('div.sb-cuelist', S.cues.map((c, i) => h('div.sb-cue', { class: `${i === S.sel ? 'on' : ''} ${c.skip ? 'skip' : ''}`, style: { '--dc': `rgb(${LOOK_RGB[c.look] || LOOK_RGB.red})` }, onclick: (e) => { if (e.target.closest('select, input, button')) return; select(i); } },
     h('button.sb-keep', { class: c.skip ? '' : 'on', title: 'Keep / drop', onclick: () => { c.skip = !c.skip; paintCues(); } }, c.skip ? '○' : '●'),
     h('b.sb-num', String(c.id)),
-    h('button.sb-t', { onclick: () => select(i, true), title: 'Jump the video here' }, fmtTimeMs(c.t)),
+    h('button.sb-t', { onclick: () => select(i, true), title: 'Jump the video here' }, fmtT(c.t)),
     h('span.sb-score', { title: c.traits ? `attack ${c.traits.attack} · bright ${c.traits.brightness} · sweep ${c.traits.sweep}` : '' }, c.src === 'hand' ? 'hand' : c.src === 'flash' ? 'flash' : `${Math.round(c.score * 100)}%${c.flash ? ' ✦' : ''}`),
     h('select.gsel', { value: c.kind, onchange: (e) => { c.kind = e.target.value; if (c.kind === 'deflect' && !c.via) c.via = [c.from && c.from[0] < 0.5 ? 1 : 0, 0.05]; paintCues(); } }, Object.entries(KINDS).map(([k, l]) => h('option', { value: k, selected: k === c.kind }, l))),
     h('select.gsel', { onchange: (e) => { c.look = e.target.value; paintCues(); } }, Object.entries(looks).map(([k, l]) => h('option', { value: k, selected: k === c.look }, l.label))),
-    h('label.sb-dur', h('input.input', { type: 'number', min: 0.1, max: 1, step: 0.02, value: c.dur, onchange: (e) => { c.dur = Number(e.target.value) || 0.28; } }), 's'),
+    h('span.sb-dur', { title: 'Start to end' }, `${(times(c).e - c.t).toFixed(2)} s`),
     h('div.row.sb-aim', h('button.gbtn.sm', { class: S.sel === i && S.aim === 'from' ? 'on' : '', onclick: () => { select(i); S.aim = 'from'; } }, 'A'), h('button.gbtn.sm', { class: S.sel === i && S.aim === 'to' ? 'on' : '', onclick: () => { select(i); S.aim = 'to'; } }, 'B'), c.kind === 'deflect' ? h('button.gbtn.sm', { class: S.sel === i && S.aim === 'via' ? 'on' : '', onclick: () => { select(i); S.aim = 'via'; } }, 'C') : null),
-    c.note ? h('small.sb-note', c.note) : null,
     h('button.gbtn.sm', { onclick: () => { S.cues.splice(i, 1); if (S.sel >= S.cues.length) S.sel = S.cues.length - 1; paintCues(); }, title: 'Delete' }, '✕'),
+    c.note ? h('small.sb-note', c.note) : null,
+    i === S.sel ? timingRow(c) : null,
   ))));
 }
 function select(i, seek) {
+  const changed = S.sel !== i;
   S.sel = i; S.aim = null;
   const c = S.cues[i];
-  if (S.videoEl && c && (seek || S.videoEl.paused)) { S.videoEl.pause(); S.videoEl.currentTime = Math.max(0, c.t + (c.dur || 0.28) * 0.5); }
-  document.querySelectorAll('.sb-cue').forEach((el, j) => el.classList.toggle('on', j === i));
+  if (S.videoEl && c && (seek || (changed && S.videoEl.paused))) showAt(c.t + (c.dur || 0.28) * 0.5);
+  if (changed) paintCues();
 }
 
 // ---------------------------------------------------------------------------------------------------- Claude
@@ -358,7 +615,7 @@ async function build() {
   const kept = S.cues.filter((c) => !c.skip && c.from && c.to);
   if (!kept.length) { toast('Nothing to build: every cue is dropped or un-aimed', 'bad'); return; }
   try {
-    const r = await api.post('/api/saber/build', { videoId: S.video.id, name: S.name, comp: S.comp, cues: S.cues.map((c) => ({ ...c, traits: undefined })) });
+    const r = await api.post('/api/saber/build', { videoId: S.video.id, name: S.name, comp: { ...S.comp, crop: S.crop }, cues: S.cues.map((c) => ({ ...c, traits: undefined })) });
     S.project = r.project; follow(r.job); toast('Building…');
   } catch (e) { toast(e.message, 'bad'); }
 }
@@ -393,7 +650,7 @@ function projectsTab() {
   return h('div.card', h('div.card-head', h('h3', 'Projects'), h('span.muted.mono', S.status?.workDir || '')),
     list.length ? h('ul.list', list.map((p) => h('li', h('div', { style: { minWidth: 0 } }, h('div.name', p.name), h('div.meta', `${fmtBytes(p.size)} · ${timeAgo(p.mtime)}`)),
       h('div.row',
-        p.cues ? button('Load cues', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: async () => { try { const d = await fetch(`/api/saber/file?path=${encodeURIComponent(p.cues)}`).then((r) => r.json()); const v = S.videos.find((x) => x.file === d.video); if (!v) { toast('The video of that project is not in the list any more', 'bad'); return; } S.video = v; S.cues = d.cues || []; S.name = p.name; S.project = p.file; S.tab = 'edit'; render(); setTimeout(paintCues, 50); } catch (e) { toast(e.message, 'bad'); } } }) : null,
+        p.cues ? button('Load cues', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: async () => { try { const d = await fetch(`/api/saber/file?path=${encodeURIComponent(p.cues)}`).then((r) => r.json()); let v = S.videos.find((x) => x.file === d.video); if (!v) { const a = await api.post('/api/saber/videos', { file: d.video }); S.videos = a.videos; v = S.videos.find((x) => x.id === a.id); } if (!v) { toast('The video of that project is gone', 'bad'); return; } S.tab = 'edit'; pickVideo(v); S.cues = d.cues || []; S.name = p.name; S.project = p.file; render(); } catch (e) { toast(e.message, 'bad'); } } }) : null,
         button('Open', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: () => api.post('/api/saber/open', { project: p.file }).then(() => toast('Opening in EffectCraft', 'ok')).catch((e) => toast(e.message, 'bad')) }),
         button('Render', { shape: 'leaf', kind: 'primary', size: 'sm', onclick: async () => { S.project = p.file; S.tab = 'edit'; render(); renderMovie('h264'); } }),
         button('✕', { shape: 'leaf', kind: 'danger', size: 'sm', onclick: async () => { if (!confirm(`Delete ${p.name} and its renders?`)) return; await api.del(`/api/saber/projects/${encodeURIComponent(p.name)}`); await refresh(); render(); } }),

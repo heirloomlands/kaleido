@@ -55,7 +55,8 @@ const server = http.createServer(async (req, res) => {
   serveStatic(req, res, url.pathname === '/' ? '/index.html' : url.pathname);
 });
 
-const cfg = loadConfig();
+const cfg = { ...loadConfig() };
+if (Number(process.env.PORT) > 0) cfg.port = Number(process.env.PORT);   // a second copy (e.g. a preview) can run beside the usual one
 server.listen(cfg.port, '0.0.0.0', () => {
   const lan = Object.values(os.networkInterfaces()).flat().filter((a) => a && a.family === 'IPv4' && !a.internal).map((a) => a.address);
   console.log(`\n  ${cfg.suiteName} is up`);

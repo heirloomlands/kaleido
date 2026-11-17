@@ -22,7 +22,21 @@
 .sb-t { font: inherit; font-family: var(--font-mono); color: var(--bone); background: transparent; border: 0; cursor: pointer; text-align: left; padding: 0; }
 .sb-t:hover { color: var(--cyan); }
 .sb-score { font-family: var(--font-mono); font-size: 0.7rem; color: var(--bone-3); }
-.sb-dur { display: flex; align-items: center; gap: 2px; font-size: 0.7rem; color: var(--bone-3); } .sb-dur .input { padding: 0.2rem 0.3rem; font-size: 0.72rem; }
+.sb-dur { font-family: var(--font-mono); font-size: 0.7rem; color: var(--bone-3); }
+.sb-timing { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; padding: 0.45rem 0.2rem 0.15rem; border-top: 1px dashed var(--line); margin-top: 0.2rem; cursor: default; }
+.sb-tf { display: flex; align-items: center; gap: 3px; }
+.sb-tf .input { width: 78px; padding: 0.2rem 0.3rem; font-size: 0.74rem; font-family: var(--font-mono); }
+.sb-tf .gbtn.sm { min-width: 24px; padding: 0.2rem 0.35rem; }
+.sb-tl { font: inherit; font-family: var(--font-display); font-size: 0.7rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--bone-3); background: transparent; border: 0; padding: 0 0.2rem 0 0; cursor: pointer; }
+button.sb-tl:hover { color: var(--cyan); }
+.sb-len { font-family: var(--font-mono); font-size: 0.72rem; color: var(--bone-2); padding: 0 0.3rem; }
+.sb-forget { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid transparent; background: transparent; color: var(--bone-3); cursor: pointer; font-size: 0.7rem; opacity: 0; }
+.trow:hover .sb-forget, .sb-forget:focus-visible { opacity: 1; } .sb-forget:hover { border-color: var(--bad); color: var(--bad); }
+#sb-videos:focus-visible { outline: 1px solid var(--cyan); outline-offset: 2px; }
+.sb-add { margin: 0.6rem 0; padding: 0.6rem; border: 1px dashed var(--line-strong); border-radius: 10px 3px 10px 3px; display: flex; flex-direction: column; gap: 0.5rem; }
+.sb-add p { margin: 0; font-size: 0.78rem; } .sb-add .row .input { flex: 1; }
+.sb-add .trow { cursor: pointer; }
+#sb-videos .trow { cursor: pointer; }
 .sb-aim { gap: 2px; } .sb-aim .gbtn.sm { min-width: 26px; padding: 0.2rem 0.4rem; }
 .sb-note { grid-column: 1 / -1; color: var(--bone-2); font-size: 0.74rem; padding-left: 0.3rem; }
 .sb-preview { display: block; width: 100%; max-width: 640px; border-radius: 10px 3px 10px 3px; border: 1px solid var(--line-strong); margin: 0.5rem 0 0.3rem; }

@@ -1,0 +1,42 @@
+/* Kaleido design tokens — one dark scheme, a single hot accent, and a prism gradient used sparingly. */
+:root {
+  color-scheme: dark;
+
+  --ink-0: #07060c;
+  --ink-1: #0d0b16;
+  --ink-2: #14111f;
+  --ink-3: #1d1930;
+  --ink-4: #2a2544;
+
+  --bone: #f4efe6;
+  --bone-2: #b9b1a4;
+  --bone-3: #7c766c;
+  --line: rgba(244, 239, 230, 0.09);
+  --line-strong: rgba(244, 239, 230, 0.18);
+
+  --ember: #ff5a36;
+  --ember-2: #ff8a5c;
+  --ember-ink: #1a0803;
+
+  --magenta: #ff2fd0;
+  --violet: #7b5cff;
+  --cyan: #2ee6ff;
+  --acid: #c8ff3a;
+  --prism: linear-gradient(115deg, var(--magenta) 0%, var(--violet) 36%, var(--cyan) 66%, var(--acid) 100%);
+  --prism-soft: linear-gradient(115deg, rgba(255, 47, 208, 0.55), rgba(123, 92, 255, 0.55), rgba(46, 230, 255, 0.55), rgba(200, 255, 58, 0.55));
+
+  --ok: #8cff6b;
+  --warn: #ffc93a;
+  --bad: #ff4d6d;
+
+  --font-display: "Syne", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+
+  --radius-card: 24px 6px 24px 6px;
+  --radius-card-sm: 14px 4px 14px 4px;
+  --shadow-card: 0 20px 60px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}

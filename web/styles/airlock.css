@@ -1,0 +1,27 @@
+.pair { display: flex; flex-wrap: wrap; gap: 0.8rem 1.6rem; align-items: center; margin-bottom: 1rem; }
+.pair .code-big { font-family: var(--font-display); font-weight: 800; font-size: 2rem; letter-spacing: 0.22em; background: var(--prism); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.pair .addr { font-family: var(--font-mono); font-size: 1.05rem; color: var(--bone); }
+.addr-pick { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.addr-pick button { padding: 0.3rem 0.7rem; background: var(--ink-3); border: 1px solid var(--line); color: var(--bone-2); border-radius: 8px 2px 8px 2px; cursor: pointer; font-family: var(--font-mono); font-size: 0.78rem; }
+.addr-pick button.active { border-color: var(--cyan); color: var(--cyan); }
+
+.job { display: flex; flex-direction: column; gap: 0.9rem; }
+.job .job-title { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; }
+.job .job-title .status { font-size: 0.7rem; letter-spacing: 0.16em; text-transform: uppercase; padding: 0.2rem 0.6rem; border-radius: 8px 2px 8px 2px; background: var(--ink-3); color: var(--bone-2); font-family: var(--font-display); font-weight: 700; }
+.job .job-title .status.running { background: rgba(46, 230, 255, 0.15); color: var(--cyan); }
+.job .job-title .status.done { background: rgba(140, 255, 107, 0.15); color: var(--ok); }
+.job .job-title .status.failed { background: rgba(255, 77, 109, 0.15); color: var(--bad); }
+.project-report { border-top: 1px solid var(--line); padding-top: 1rem; display: flex; flex-direction: column; gap: 0.9rem; }
+.project-report h4 { font-family: var(--font-display); font-size: 1.05rem; margin: 0; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.project-report .path { font-family: var(--font-mono); font-size: 0.78rem; color: var(--bone-3); word-break: break-all; }
+.missing-list { font-family: var(--font-mono); font-size: 0.8rem; color: var(--bone-2); display: flex; flex-direction: column; gap: 0.3rem; max-height: 220px; overflow: auto; }
+.missing-list div span { color: var(--bone-3); }
+
+.how ol { padding-left: 1.2rem; color: var(--bone-2); }
+.how li { margin-bottom: 0.6rem; }
+.how li b { color: var(--bone); }
+.why-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.9rem; }
+.why { padding: 1rem 1.1rem; background: var(--ink-1); border: 1px solid var(--line); border-radius: 16px 4px 16px 4px; }
+.why b { display: block; margin-bottom: 0.3rem; color: var(--bone); }
+.why span { font-size: 0.9rem; color: var(--bone-2); }
+.why .fix { display: block; margin-top: 0.5rem; font-size: 0.82rem; color: var(--acid); }

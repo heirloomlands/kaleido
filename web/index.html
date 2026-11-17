@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kaleido</title>
+  <meta name="color-scheme" content="dark" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@500;700;800&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff2fd0'/%3E%3Cstop offset='.5' stop-color='%232ee6ff'/%3E%3Cstop offset='1' stop-color='%23c8ff3a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M16 2l12 7v14l-12 7-12-7V9z' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%230d0b16'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles/tokens.css" />
+  <link rel="stylesheet" href="/styles/base.css" />
+  <link rel="stylesheet" href="/styles/components.css" />
+  <link rel="stylesheet" href="/styles/shell.css" />
+  <link rel="stylesheet" href="/styles/airlock.css" />
+  <link rel="stylesheet" href="/styles/gear.css" />
+  <link rel="stylesheet" href="/styles/equalizer.css" />
+  <link rel="stylesheet" href="/styles/decks.css" />
+  <link rel="stylesheet" href="/styles/rack.css" />
+  <link rel="stylesheet" href="/styles/saber.css" />
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <button id="menu-orb" class="orb" aria-label="Open menu" aria-expanded="false" title="Menu (M)">
+    <span class="orb-ring"></span>
+    <span class="orb-core"><i></i><i></i><i></i><i></i></span>
+  </button>
+  <nav id="menu" class="menu" aria-hidden="true"></nav>
+  <div id="menu-veil" class="menu-veil"></div>
+
+  <main id="app" class="app"></main>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+/* ---------- Tool 04 · Rack ---------- */
+.rk-source { margin-bottom: 1rem; }
+.rk-srcgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.rk-bpm { display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; color: var(--bone-3); margin-left: auto; }
+.rk-meters { display: grid; grid-template-columns: auto 1fr auto 1fr; align-items: center; gap: 0.5rem; font-size: 0.66rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--bone-3); font-family: var(--font-display); }
+.rk-chain { display: flex; flex-direction: column; gap: 0.8rem; margin-bottom: 1rem; }
+.rk-empty { padding: 2rem; text-align: center; }
+.rk-device { padding: 1rem 1.2rem; border-left: 4px solid var(--dc); transition: opacity 0.2s; }
+.rk-device.bypass { opacity: 0.5; }
+.rk-devhead { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.rk-devhead .glyph { font-size: 1.2rem; color: var(--dc); }
+.rk-devhead b { font-family: var(--font-display); font-size: 1rem; }
+.rk-power { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--ink-0); color: var(--bone-3); cursor: pointer; font-size: 0.9rem; }
+.rk-power.on { color: var(--acid); border-color: var(--acid); box-shadow: 0 0 10px -2px var(--acid); }
+.rk-blurb { margin: 0.4rem 0 0.8rem; font-size: 0.84rem; }
+.rk-params { display: flex; flex-wrap: wrap; gap: 0.9rem 1.2rem; align-items: flex-end; }
+.rk-params .knob { --dk: var(--dc); }
+.rk-sel { display: flex; flex-direction: column; gap: 4px; align-items: center; }
+.rk-sel span { font-family: var(--font-display); font-size: 0.62rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--bone-3); }
+.rk-meter { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0.5rem; margin-top: 0.8rem; max-width: 320px; font-size: 0.62rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--bone-3); font-family: var(--font-display); }
+.rk-meter .vu::before { background: linear-gradient(90deg, var(--warn), var(--bad)); }
+.rk-add { margin-bottom: 1rem; }
+.rk-devlist { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.5rem; margin-top: 0.6rem; }
+.rk-dev { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 0.6rem 0.8rem; background: var(--ink-1); border: 1px solid var(--line); border-left: 3px solid var(--dc); border-radius: 10px 3px 10px 3px; color: var(--bone); cursor: pointer; text-align: left; font: inherit; transition: border-color 0.15s, transform 0.2s var(--ease-spring); }
+.rk-dev:hover { border-color: var(--dc); transform: translateY(-2px); }
+.rk-dev .glyph { color: var(--dc); font-size: 1.1rem; }
+.rk-dev b { font-family: var(--font-display); font-size: 0.85rem; }
+.rk-dev small { font-size: 0.68rem; color: var(--bone-3); }
+.rk-steps { padding-left: 1.2rem; color: var(--bone-2); } .rk-steps li { margin-bottom: 0.5rem; } .rk-steps b { color: var(--bone); }
+.rk-cat { display: flex; flex-direction: column; gap: 0.6rem; }
+.rk-catrow { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.6rem 0.8rem; background: var(--ink-1); border: 1px solid var(--line); border-radius: 10px 3px 10px 3px; }
+.rk-catrow b { font-family: var(--font-display); }
+@media (max-width: 800px) { .rk-srcgrid { grid-template-columns: 1fr; } }

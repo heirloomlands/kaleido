@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "kaleido",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["C:/Users/Alex/Documents/Kaleido/server/index.js"],
+      "port": 4848
+    }
+  ]
+}

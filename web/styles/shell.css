@@ -1,0 +1,64 @@
+/* ---------- layout ---------- */
+.app { max-width: 1180px; margin: 0 auto; padding: clamp(1.4rem, 4vw, 3.2rem) 1rem 6rem; padding-left: clamp(1rem, 7vw, 6.5rem); animation: page-in 0.5s var(--ease-out); }
+@keyframes page-in { from { opacity: 0; transform: translateY(10px); } }
+.page-head { margin-bottom: 2rem; }
+.page-head h1, .page-head h2 { margin: 0.35rem 0 0.6rem; }
+.page-head p { max-width: 62ch; font-size: 1.05rem; }
+section + section { margin-top: 1.5rem; }
+
+/* ---------- the orb: a floating menu toggle on the left edge ---------- */
+.orb {
+  position: fixed; left: 1.2rem; top: 50%; transform: translateY(-50%); width: 58px; height: 58px; z-index: 40; border: 0; padding: 0; background: transparent; cursor: pointer;
+  display: grid; place-items: center; transition: transform 0.4s var(--ease-spring);
+}
+.orb:hover { transform: translateY(-50%) scale(1.08); }
+.orb-ring { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, var(--magenta), var(--violet), var(--cyan), var(--acid), var(--magenta)); animation: spin 12s linear infinite; }
+.orb-ring::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--ink-1); }
+.orb-core { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; transition: transform 0.4s var(--ease-spring); }
+.orb-core i { width: 7px; height: 7px; background: var(--bone); border-radius: 60% 40% 50% 50%; transition: transform 0.4s var(--ease-spring), background 0.3s; }
+.orb[aria-expanded="true"] .orb-core { transform: rotate(45deg); }
+.orb[aria-expanded="true"] .orb-core i { background: var(--ember); }
+.orb[aria-expanded="true"] .orb-core i:nth-child(1) { transform: translate(3px, 3px); }
+.orb[aria-expanded="true"] .orb-core i:nth-child(2) { transform: translate(-3px, 3px); }
+.orb[aria-expanded="true"] .orb-core i:nth-child(3) { transform: translate(3px, -3px); }
+.orb[aria-expanded="true"] .orb-core i:nth-child(4) { transform: translate(-3px, -3px); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- the menu: pops out beside the orb ---------- */
+.menu-veil { position: fixed; inset: 0; z-index: 30; background: rgba(7, 6, 12, 0.5); backdrop-filter: blur(6px); opacity: 0; pointer-events: none; transition: opacity 0.3s; }
+.menu-veil.open { opacity: 1; pointer-events: auto; }
+.menu { position: fixed; left: 5.4rem; top: 50%; transform: translateY(-50%); z-index: 41; display: flex; flex-direction: column; gap: 0.55rem; pointer-events: none; }
+.menu.open { pointer-events: auto; }
+.menu a {
+  --d: 0ms; display: flex; align-items: center; gap: 0.9rem; padding: 0.8rem 1.4rem 0.8rem 1.1rem; text-decoration: none; color: var(--bone);
+  background: var(--ink-2); border: 1px solid var(--line-strong); clip-path: polygon(0 0, 100% 0, 96% 100%, 0 100%); border-radius: 6px 0 0 6px;
+  font-family: var(--font-display); font-weight: 700; font-size: 0.92rem; letter-spacing: 0.04em; min-width: 220px;
+  opacity: 0; transform: translateX(-24px) scale(0.92); transition: transform 0.45s var(--ease-spring) var(--d), opacity 0.3s var(--d), background 0.2s, border-color 0.2s;
+}
+.menu.open a { opacity: 1; transform: none; }
+.menu a:hover { background: var(--ink-3); text-decoration: none; border-color: var(--bone); }
+.menu a.active { background: var(--ember); color: var(--ember-ink); border-color: var(--ember); }
+.menu a.soon { pointer-events: none; }
+.menu.open a.soon { opacity: 0.45; }
+.menu a .glyph { width: 28px; height: 28px; display: grid; place-items: center; font-size: 1rem; background: var(--ink-0); border-radius: 50% 40% 55% 45%; flex: none; }
+.menu a.active .glyph { background: rgba(0, 0, 0, 0.25); }
+.menu a .idx { margin-left: auto; font-family: var(--font-mono); font-size: 0.7rem; opacity: 0.5; }
+.menu a .tag { font-size: 0.62rem; letter-spacing: 0.16em; text-transform: uppercase; opacity: 0.8; margin-left: auto; }
+
+/* ---------- home ---------- */
+.hero { padding: clamp(1rem, 4vw, 3rem) 0 2rem; }
+.hero h1 { max-width: 12ch; }
+.hero h1 em { font-style: normal; background: var(--prism); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero p { max-width: 56ch; font-size: 1.1rem; }
+.tool { display: flex; flex-direction: column; gap: 0.9rem; min-height: 220px; }
+.tool .glyph { font-size: 1.6rem; width: 52px; height: 52px; display: grid; place-items: center; background: var(--ink-0); border-radius: 55% 45% 60% 40%; border: 1px solid var(--line); }
+.tool p { flex: 1; margin: 0; }
+.tool.soon { justify-content: center; align-items: center; text-align: center; color: var(--bone-3); }
+.tool.soon .glyph { background: transparent; border-style: dashed; }
+
+@media (max-width: 720px) {
+  .app { padding-left: 1rem; padding-bottom: 7rem; }
+  .orb { top: auto; bottom: 1.2rem; transform: none; }
+  .orb:hover { transform: scale(1.08); }
+  .menu { top: auto; bottom: 5.6rem; left: 1.2rem; transform: none; }
+}

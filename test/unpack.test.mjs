@@ -8,7 +8,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runUnpack } from '../server/airlock/unpack.js';
-import { hashFile, readLiveDoc, parseRefs } from '../server/airlock/als.js';
+import { hashFile, readLiveDoc, parseRefs, livePath } from '../server/airlock/als.js';
 import { auditFolder } from '../server/airlock/audit.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -43,8 +43,8 @@ function alsXml(macRoot) {
       <MidiTrack Id="2"><DeviceChain><Devices>
         <PingPongDelay Id="5"><LastPresetRef><Value><AbletonDefaultPresetRef Id="0">${fileRef('../../../../Users/pma/Library/Application Support/Ableton/Live 11 Core Library/Devices/Audio Effects/Ping Pong Delay', '/Users/pma/Library/Application Support/Ableton/Live 11 Core Library/Devices/Audio Effects/Ping Pong Delay', '1')}<DeviceId Name="PingPongDelay" /></AbletonDefaultPresetRef></Value></LastPresetRef></PingPongDelay>
         <Reverb Id="6"><LastPresetRef><Value><FilePresetRef Id="0">${fileRef('../../../Users/pma/Desktop', '/Users/pma/Desktop', '1')}</FilePresetRef></Value></LastPresetRef></Reverb>
-        <PluginDevice Id="3"><PluginDesc><AuPluginInfo><Name Value="ValhallaVintageVerb" /><Manufacturer Value="Valhalla DSP" /></AuPluginInfo></PluginDesc></PluginDevice>
-        <PluginDevice Id="4"><PluginDesc><Vst3PluginInfo><Name Value="Serum" /><Manufacturer Value="Xfer" /></Vst3PluginInfo></PluginDesc></PluginDevice>
+        <PluginDevice Id="3"><PluginDesc><AuPluginInfo Id="0"><Name Value="ValhallaVintageVerb" /><Manufacturer Value="Valhalla DSP" /></AuPluginInfo></PluginDesc></PluginDevice>
+        <PluginDevice Id="4"><PluginDesc><Vst3PluginInfo Id="0"><Preset><Name Value="" /></Preset><Name Value="Serum" /><Manufacturer Value="Xfer" /></Vst3PluginInfo></PluginDesc></PluginDevice>
       </Devices></DeviceChain></MidiTrack>
     </Tracks>
   </LiveSet>
@@ -110,7 +110,9 @@ test('airlock bundle: extract, verify, re-root, audit', async () => {
   const { text } = readLiveDoc(path.join(out, 'My Song.als'));
   const refs = parseRefs(text);
   const kick = refs.find((x) => x.rel === 'Samples/Imported/kick.wav');
-  assert.equal(kick.path, path.join(out, 'Samples', 'Imported', 'kick.wav'), 're-rooted to the PC path');
+  assert.equal(kick.path, livePath(path.join(out, 'Samples', 'Imported', 'kick.wav')), 're-rooted to the PC path');
+  assert.ok(!kick.path.includes(String.fromCharCode(92)), 'Live on Windows wants forward slashes');
+  assert.ok(fs.statSync(path.join(out, 'Ableton Project Info')).isDirectory(), 'project folder recognisable by Live');
   const lost = refs.find((x) => x.rel === 'Samples/Imported/lost.wav');
   assert.equal(lost.path, '/Users/alex/Desktop/lost.wav', 'missing refs untouched');
   assert.ok(refs.find((x) => x.context), 'provenance ref detected');

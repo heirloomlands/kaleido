@@ -7,13 +7,22 @@ import crypto from 'node:crypto';
 
 export const LIVE_DOC_EXT = ['.als', '.alc', '.adg', '.adv'];
 const FILEREF_RE = /<FileRef>([\s\S]*?)<\/FileRef>/g;
-const PLUGIN_RE = /<(AuPluginInfo|VstPluginInfo|Vst3PluginInfo)>([\s\S]*?)<\/\1>/g;
+// Live 12 writes these with attributes (<VstPluginInfo Id="0">), so allow them.
+const PLUGIN_RE = /<(AuPluginInfo|VstPluginInfo|Vst3PluginInfo)\b[^>]*>([\s\S]*?)<\/\1>/g;
 const MX_RE = /<(MxDeviceAudioEffect|MxDeviceInstrument|MxDeviceMidiEffect)\b/g;
 const FREEZE_RE = /<Freeze Value="true"/g;
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const unesc = (s) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Live on Windows writes absolute paths with forward slashes (C:/Users/...). Backslashes make it give up. */
+export function livePath(p) {
+  return p.split(String.fromCharCode(92)).join("/");
+}
+
+/** Live only resolves project-relative references inside a folder it recognises as a project. */
+export const PROJECT_INFO = 'Ableton Project Info';
 
 export function isLiveDoc(name) {
   return LIVE_DOC_EXT.includes(path.extname(name).toLowerCase());
@@ -80,7 +89,9 @@ export function parsePlugins(text) {
   let m;
   PLUGIN_RE.lastIndex = 0;
   while ((m = PLUGIN_RE.exec(text))) {
-    const name = attr(m[2], 'Name') || attr(m[2], 'PlugName') || '?';
+    // A VST3 block holds the whole preset first (with empty <Name> tags); its real name comes last.
+    const names = [...m[2].matchAll(/<Name Value="(.*?)"/g)].map((x) => unesc(x[1])).filter(Boolean);
+    const name = (m[1] === 'Vst3PluginInfo' ? names.at(-1) : names[0]) || attr(m[2], 'PlugName') || '?';
     const manu = attr(m[2], 'Manufacturer');
     const label = manu ? `${name} — ${manu}` : name;
     out[{ AuPluginInfo: 'au', VstPluginInfo: 'vst', Vst3PluginInfo: 'vst3' }[m[1]]].add(label);
@@ -92,21 +103,27 @@ export function parsePlugins(text) {
 
 /** Apply updates ({refIndex -> {rel, relType, path}}) to the document text. */
 export function rewriteRefs(text, refs, updates) {
-  let out = text;
+  // One pass, joined at the end: rebuilding a 90 MB set once per reference took minutes.
+  const parts = [];
+  let pos = 0;
   let changed = 0;
-  for (const ref of [...refs].sort((a, b) => b.span[0] - a.span[0])) {
+  for (const ref of [...refs].sort((x, y) => x.span[0] - y.span[0])) {
     const u = updates.get(ref.index);
     if (!u) continue;
     const [s, e] = ref.span;
-    let block = out.slice(s, e);
+    let block = text.slice(s, e);
     const before = block;
     if (u.rel !== undefined) block = setAttr(block, 'RelativePath', u.rel);
     if (u.relType !== undefined) block = setAttr(block, 'RelativePathType', String(u.relType));
     if (u.path !== undefined) block = setAttr(block, 'Path', u.path);
-    if (block !== before) changed++;
-    out = out.slice(0, s) + block + out.slice(e);
+    if (block === before) continue;
+    changed++;
+    parts.push(text.slice(pos, s), block);
+    pos = e;
   }
-  return { text: out, changed };
+  if (!changed) return { text, changed };
+  parts.push(text.slice(pos));
+  return { text: parts.join(''), changed };
 }
 
 /** Hashes compatible with airlock.py: blake2b-512 of the whole file, or the "fast" size+head+tail variant. */

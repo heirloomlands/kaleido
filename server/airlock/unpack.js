@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { openZip, extractEntry, readEntry } from './zip.js';
-import { hashFile, readLiveDoc, writeLiveDoc, parseRefs, rewriteRefs, findLiveDocs } from './als.js';
+import { hashFile, readLiveDoc, writeLiveDoc, parseRefs, rewriteRefs, findLiveDocs, livePath } from './als.js';
 import { auditProject, wantedList } from './audit.js';
 
 const MANIFEST = 'airlock-manifest.json';
@@ -167,7 +167,7 @@ async function applyPatch(job, zip, manifest, cfg) {
       for (const ref of refs) {
         if (ref.context) continue;
         const hit = items.find((it) => (it.rel && ref.rel === it.rel) || (it.orig_path && ref.path === it.orig_path) || (path.basename(ref.rel || ref.path) === path.basename(it.final_rel) && !fs.existsSync(path.join(dir, ref.rel))));
-        if (hit) updates.set(ref.index, { rel: hit.final_rel, relType: 3, path: hit.file });
+        if (hit) updates.set(ref.index, { rel: hit.final_rel, relType: 3, path: livePath(hit.file) });
       }
       if (updates.size) {
         const { text: next, changed } = rewriteRefs(text, refs, updates);

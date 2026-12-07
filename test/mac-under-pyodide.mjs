@@ -51,7 +51,7 @@ xml = '''<?xml version="1.0" encoding="UTF-8"?>
 <PingPongDelay Id="5"><LastPresetRef><Value><AbletonDefaultPresetRef Id="0">%s<DeviceId Name="PingPongDelay" /></AbletonDefaultPresetRef></Value></LastPresetRef></PingPongDelay>
 <Reverb Id="6"><LastPresetRef><Value><FilePresetRef Id="0">%s</FilePresetRef></Value></LastPresetRef></Reverb>
 <HomeRef><FileRef><RelativePathType Value="3" /><RelativePath Value="../../.." /><Path Value="%s" /></FileRef></HomeRef>
-<PluginDevice Id="3"><PluginDesc><AuPluginInfo><Name Value="ValhallaVintageVerb" /><Manufacturer Value="Valhalla DSP" /></AuPluginInfo></PluginDesc></PluginDevice>
+<PluginDevice Id="3"><PluginDesc><AuPluginInfo Id="0"><Name Value="ValhallaVintageVerb" /><Manufacturer Value="Valhalla DSP" /></AuPluginInfo></PluginDesc></PluginDevice>
 </AudioTrack></Tracks></LiveSet></Ableton>''' % (
     ref("Samples/Imported/kick.wav", P + "/Samples/Imported/kick.wav"),
     ref("Samples/Imported/vox: take 2.wav", P + "/Samples/Imported/vox: take 2.wav"),
@@ -103,5 +103,14 @@ open("/mac/Users/alex/Old Drive/stems/lost.wav", "wb").write(b"found it")
 json.dump({"projects": [{"name": "My Song Project", "source_root": "${P}", "missing": [{"rel": "Samples/Imported/lost.wav", "path": "/mac/Users/alex/Desktop/lost.wav", "size": 8}]}]}, open("/out/wanted.json", "w"))
 `);
 const rc4 = run(['fetch', '/out/wanted.json', '--out', '/out', '--search', '/mac/Users/alex/Old Drive']);
-console.log('\nexit codes', { audit: rc1, packRefused: rc2, pack: rc3, fetch: rc4 });
+// An interrupted pack leaves a truncated zip: send must refuse it before uploading anything.
+py.runPython(`
+import glob
+src = sorted(glob.glob("/out/My Song Project.*.airlock.zip"))[0]
+data = open(src, "rb").read()
+open("/tmp/cut.airlock.zip", "wb").write(data[: len(data) // 2])
+`);
+const rc5 = run(['send', '/tmp/cut.airlock.zip', '--send', 'http://127.0.0.1:9', '--code', 'X']);
+if (rc5 === 0) { console.error('send accepted a truncated zip'); process.exit(1); }
+console.log('\nexit codes', { audit: rc1, packRefused: rc2, pack: rc3, fetch: rc4, sendTruncated: rc5 });
 console.log('out:', fs.readdirSync(outDir));

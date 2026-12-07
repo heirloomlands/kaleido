@@ -2,7 +2,7 @@
 // Windows, and list exactly what is missing (so the Mac can be asked for just those files).
 import fs from 'node:fs';
 import path from 'node:path';
-import { readLiveDoc, writeLiveDoc, parseRefs, parsePlugins, rewriteRefs, findLiveDocs, findProjects } from './als.js';
+import { readLiveDoc, writeLiveDoc, parseRefs, parsePlugins, rewriteRefs, findLiveDocs, findProjects, livePath, PROJECT_INFO } from './als.js';
 
 const under = (p, root) => {
   const rel = path.relative(root, p);
@@ -50,6 +50,14 @@ export function auditProject(projectRoot, cfg, { reroot = true, log = () => {} }
     plugins: { au: [], vst: [], vst3: [], m4l: 0, frozen: 0 }, packs: new Set(), missing: [], rerooted: 0, warnings: [],
   };
   const plug = { au: new Set(), vst: new Set(), vst3: new Set(), m4l: 0, frozen: 0 };
+  // Without this folder Live treats the sets as loose files, ignores project-relative paths and
+  // records into a throwaway Temp Project. Mac projects saved outside a project folder lack it.
+  const info = path.join(projectRoot, PROJECT_INFO);
+  if (reroot && !isDir(info)) {
+    fs.mkdirSync(info, { recursive: true });
+    report.createdProjectInfo = true;
+    log(`created "${PROJECT_INFO}" so Live recognises the folder as a project`);
+  }
   for (const doc of findLiveDocs(projectRoot)) {
     report.documents++;
     let text, gz;
@@ -67,7 +75,8 @@ export function auditProject(projectRoot, cfg, { reroot = true, log = () => {} }
         report.missing.push({ doc: path.relative(projectRoot, doc), rel: ref.rel, path: ref.path, pack: ref.pack, size: ref.origSize });
       } else if (r.category === 'internal' && reroot) {
         const rel = path.relative(projectRoot, r.resolved).split(path.sep).join('/');
-        if (ref.path !== r.resolved || ref.rel !== rel || ref.relType !== '3') updates.set(ref.index, { rel, relType: 3, path: r.resolved });
+        const abs = livePath(r.resolved);
+        if (ref.path !== abs || ref.rel !== rel || ref.relType !== '3') updates.set(ref.index, { rel, relType: 3, path: abs });
       }
     }
     if (updates.size) {

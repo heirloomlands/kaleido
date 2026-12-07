@@ -54,7 +54,7 @@ try:
 except ImportError:  # pragma: no cover
     urlrequest = None
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 MANIFEST_NAME = "airlock-manifest.json"
 REPORT_NAME = "airlock-report.txt"
 
@@ -68,7 +68,7 @@ CHUNK = 4 * 1024 * 1024
 UPLOAD_CHUNK = 16 * 1024 * 1024
 
 FILEREF_RE = re.compile(r"<FileRef>(.*?)</FileRef>", re.S)
-PLUGIN_RE = re.compile(r"<(AuPluginInfo|VstPluginInfo|Vst3PluginInfo)>(.*?)</\1>", re.S)
+PLUGIN_RE = re.compile(r"<(AuPluginInfo|VstPluginInfo|Vst3PluginInfo)\b[^>]*>(.*?)</\1>", re.S)  # Live 12: <VstPluginInfo Id="0">
 MX_RE = re.compile(r"<(MxDeviceAudioEffect|MxDeviceInstrument|MxDeviceMidiEffect)\b")
 FREEZE_RE = re.compile(r"<Freeze Value=\"true\"")
 
@@ -354,7 +354,9 @@ class Project(object):
                     self.refs.append(Ref(full, m.span(), m.group(1), context=is_context_ref(text, m.start())))
                 for pm in PLUGIN_RE.finditer(text):
                     kind, body = pm.group(1), pm.group(2)
-                    name = attr(body, "Name") or attr(body, "PlugName") or "?"
+                    # A VST3 block holds the whole preset first (with empty <Name> tags); its real name comes last.
+                    names = [_xml_unescape(x, {"&quot;": "\"", "&apos;": "'"}) for x in re.findall(r'<Name Value="(.*?)"', body) if x]
+                    name = (names[-1] if kind == "Vst3PluginInfo" else names[0]) if names else (attr(body, "PlugName") or "?")
                     manu = attr(body, "Manufacturer") or ""
                     label = ("%s — %s" % (name, manu)) if manu else name
                     key = {"AuPluginInfo": "au", "VstPluginInfo": "vst", "Vst3PluginInfo": "vst3"}[kind]
@@ -940,7 +942,23 @@ def cmd_fetch(args):
 def cmd_send(args):
     if not args.send:
         sys.exit("send needs --send http://<PC-IP>:4848")
-    send_zip(os.path.abspath(os.path.expanduser(args.zip)), args.send, args.code)
+    path = os.path.abspath(os.path.expanduser(args.zip))
+    if not os.path.isfile(path):
+        sys.exit("No such file: %s" % path)
+    problem = None
+    try:
+        if not zipfile.is_zipfile(path):
+            problem = "it is not a finished zip"
+        else:
+            with zipfile.ZipFile(path) as zf:
+                if "airlock-manifest.json" not in zf.namelist():
+                    problem = "it has no Airlock manifest"
+    except Exception as e:
+        problem = "it can't be read (%s)" % e
+    if problem:
+        sys.exit("✗ %s can't be sent: %s. The pack that made it was probably interrupted.\n"
+                 "  Delete it and run the pack command again." % (os.path.basename(path), problem))
+    send_zip(path, args.send, args.code)
     return 0
 
 

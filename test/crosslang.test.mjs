@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runUnpack } from '../server/airlock/unpack.js';
-import { readLiveDoc, parseRefs } from '../server/airlock/als.js';
+import { readLiveDoc, parseRefs, livePath } from '../server/airlock/als.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PYOUT = path.join(HERE, '.tmp', 'pyout');
@@ -38,7 +38,7 @@ test('python-made bundle → node unpack', { skip: !bundle && 'no pyout bundle' 
   for (const x of refs) {
     if (x.rel.endsWith('lost.wav')) { assert.equal(x.path, '/mac/Users/alex/Desktop/lost.wav'); continue; }
     assert.equal(x.relType, '3');
-    assert.equal(x.path, path.join(proj, ...x.rel.split('/')), 're-rooted to this PC');
+    assert.equal(x.path, livePath(path.join(proj, ...x.rel.split('/'))), 're-rooted to this PC');
     assert.ok(fs.existsSync(x.path));
   }
   const p = r.projects[0];
@@ -59,6 +59,6 @@ test('python-made patch → node applies it', { skip: !patch && 'no pyout patch'
   assert.equal(fs.readFileSync(path.join(proj, 'Samples', 'Imported', 'lost.wav'), 'utf8'), 'found it');
   const { text } = readLiveDoc(path.join(proj, 'My Song.als'));
   const lost = parseRefs(text).find((x) => x.rel === 'Samples/Imported/lost.wav');
-  assert.equal(lost.path, path.join(proj, 'Samples', 'Imported', 'lost.wav'));
+  assert.equal(lost.path, livePath(path.join(proj, 'Samples', 'Imported', 'lost.wav')));
   assert.equal(r.projects[0].missing.length, 0, 'nothing missing after the patch');
 });

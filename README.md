@@ -69,6 +69,9 @@ them into `Samples/Imported` and re-points the references.
   of the file is byte-identical. Max for Live `.amxd` files referenced by the set travel too.
 - `Backup/` folders travel but are not parsed (old versions).
 - Transfers resume: if the Wi-Fi drops mid-send, run the same `send` again.
+- Live on Windows only reads absolute paths written with forward slashes (`C:/Users/...`), so re-rooting
+  writes them that way. It also needs an `Ableton Project Info` folder to honour project-relative paths;
+  re-rooting creates one when a Mac project lacked it. Running Rescue with re-rooting on repairs older arrivals.
 
 ## Tool 02 · Equalizer
 

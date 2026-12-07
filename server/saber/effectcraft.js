@@ -50,6 +50,13 @@ export async function info() {
   return { version: j.version, commands: j.commands, effects: j.effects, renderer: j.project?.renderer };
 }
 
+/** The Roto Brush / Object Matte models EffectCraft knows, with whether each is installed. */
+export async function rotoModels() {
+  const r = await cli(['run', 'roto.models', '{}', '--empty', '--json']);
+  const j = parseJson(r.stdout);
+  return (Array.isArray(j) ? j[0]?.result?.models : j?.result?.models) || [];
+}
+
 // ---------------------------------------------------------------------------------------------- building a project
 const hex = (c) => { // "#rrggbb" or [r,g,b] (0..1) → [r,g,b,1]
   if (Array.isArray(c)) return [c[0], c[1], c[2], 1];
@@ -75,66 +82,140 @@ export const LOOKS = {
 
 /**
  * Turn a cue sheet into the command list that builds an .ecproj.
- * spec = { name, video, width, height, fps, duration, cues: [{ id, t, dur, kind, look, from:[nx,ny], to:[nx,ny], via:[nx,ny]?, thickness, length }] }
+ * spec = { name, video, width, height, fps, duration, crop?, subject?, segModel?,
+ *          cues: [{ id, t, dur, out?, kind, look, from:[nx,ny], to:[nx,ny], via:[nx,ny]?, thickness, length, legs? }] }
  * Coordinates are normalised (0..1) over the frame; they are turned into comp pixels here.
  * kind: 'shot' (from → to) | 'deflect' (from → to, then to → via, with a spark at `to`) | 'hit' (from → to with a spark at `to`)
+ *
+ * A cue with `legs` flies in 3D (see the deflect physics on the Saber Cut page): each leg is a list of samples
+ * { t, p, s, z } along its flight, p the picture position, s the perspective scale, z the depth (negative = behind the
+ * subject). Such a bolt is drawn from its samples: it swells as it comes at the lens and dwindles as it goes away, and
+ * the part of it behind the subject is drawn under a cut-out of the performer (`subject`: points on the performer,
+ * [{ p:[nx,ny], t }], each tracked with Object Matte), so it passes behind them.
+ *
+ * Layer order, bottom to top: the footage, bolts behind the subject, the subject cut-outs, everything in front.
  */
 export function buildCommands(spec) {
-  const W = spec.width, H = spec.height;
+  const W = spec.width, H = spec.height, fr = spec.fps || 30;
   const px = (p) => [r2(p[0] * W), r2(p[1] * H)];
-  const cmds = [];
-  const add = (id, params) => cmds.push([id, params]);
-  add('comp.new', { name: spec.name, width: W, height: H, frameRate: spec.fps, duration: r2(spec.duration), background: '#000000' });
-  add('file.import', { paths: [spec.video], addToComp: true });
+  const head = [], behind = [], cut = [], front = [];
+  const addTo = (bucket) => (id, params) => bucket.push([id, params]);
+  addTo(head)('comp.new', { name: spec.name, width: W, height: H, frameRate: spec.fps, duration: r2(spec.duration), background: '#000000' });
+  addTo(head)('file.import', { paths: [spec.video], addToComp: true });
   let n = 0;
   const crop = spec.crop || [0, 0, 1, 1];
   const inCrop = (p) => p[0] >= crop[0] && p[0] <= crop[2] && p[1] >= crop[1] && p[1] <= crop[3];
-  const beam = (name, t0, t1, a0, b0, look, cue) => {
-    // Bolts only live inside the picture: the path is cut to the crop (Liang–Barsky) and its timing cut with it,
-    // so a bolt coming from a black margin or from off-frame appears at the picture's edge at the right moment.
-    const u = clipSegment(a0, b0, crop);
-    if (!u) return;
-    const [u0, u1] = u;
-    const lerp = (p, q, s) => [p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s];
-    const a = lerp(a0, b0, u0), b = lerp(a0, b0, u1);
-    const s0 = t0 + (t1 - t0) * u0, s1 = t0 + (t1 - t0) * u1;
-    t0 = s0; t1 = Math.max(s0 + 0.02, s1);
+  const lerp = (p, q, s) => [p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s];
+  const k720 = H / 720;                                                  // the looks were tuned at 720p
+  const behindSpans = [];                                                // [from, to] seconds each bolt run spends behind the subject
+  /**
+   * One Beam layer from a (picture) to b. keys: [[time, percent along a→b]] for the head of the bolt;
+   * th0 / th1: thickness at a / b; len: the bolt's length as a percentage of a→b.
+   */
+  const drawBeam = (add, name, { a, b, keys, th0, th1, len }, look) => {
     n++;
     const L = LOOKS[look] || LOOKS.red;
-    const k = H / 720;                                                   // the looks were tuned at 720p
-    const thick = r2((cue.thickness || 12) * k), len = Math.min(100, r2((cue.length || 14) / Math.max(0.05, u1 - u0)));
+    const t0 = keys[0][0], t1 = Math.max(t0 + 0.02, keys[keys.length - 1][0]);
     add('layer.newSolid', { name, color: '#000000', width: W, height: H });
     add('layer.setBlendMode', { layers: ['#1'], mode: 'Add' });
     // The layer lives exactly while the bolt flies: from the first frame at or after its start to its end. (Any
     // pre- or post-roll shows the Beam parked at its start or end point, a frozen stub, for a frame or two.)
-    const fr = spec.fps || 30;
     add('layer.timing', { layers: ['#1'], in: r2(Math.max(0, Math.ceil(t0 * fr - 1e-6) / fr)), out: r2(Math.min(spec.duration, t1)) });
     add('effect.apply', { effect: 'ec.generate.beam', layers: ['#1'] });
     const set = (p, value) => add('prop.set', { layer: '#1', path: `effects/#1/${p}`, value });
     set('compositeOnOriginal', false); set('perspective3d', false);
     set('startPoint', px(a)); set('endPoint', px(b));
-    set('length', len); set('startThickness', thick); set('endThickness', Math.max(2, thick * 0.6)); set('softness', 35);
+    set('length', r2(Math.min(100, len))); set('startThickness', r2(th0)); set('endThickness', r2(th1)); set('softness', 35);
     set('insideColor', hex(L.inside)); set('outsideColor', hex(L.outside));
-    add('prop.addKey', { layer: '#1', path: 'effects/#1/time', time: r2(t0), timeBase: 'comp', value: 0 });
-    add('prop.addKey', { layer: '#1', path: 'effects/#1/time', time: r2(t1), timeBase: 'comp', value: 100 });
+    let last = -1;
+    for (const [t, v] of keys) {
+      if (t <= last + 1e-4) continue;                                    // keys must move forward in time
+      add('prop.addKey', { layer: '#1', path: 'effects/#1/time', time: r2(t), timeBase: 'comp', value: r2(v) });
+      last = t;
+    }
     add('effect.apply', { effect: 'ec.stylize.glow', layers: ['#1'] });
     const g = (p, value) => add('prop.set', { layer: '#1', path: `effects/#2/${p}`, value });
-    g('based', 0); g('threshold', 20); g('radius', Math.round(22 + thick * 2.6)); g('intensity', 3); g('operation', 0); g('glowOperation', 1);
+    g('based', 0); g('threshold', 20); g('radius', Math.round(22 + Math.max(th0, th1) * 2.6)); g('intensity', 3); g('operation', 0); g('glowOperation', 1);
     g('colors', 1); g('colorA', hex(L.glow)); g('colorB', hex(L.outside)); g('colorLooping', 0);
   };
+  // A flat bolt. Bolts only live inside the picture: the path is cut to the crop (Liang–Barsky) and its timing cut
+  // with it, so a bolt coming from a black margin or from off-frame appears at the picture's edge at the right moment.
+  const beam = (name, t0, t1, a0, b0, look, cue) => {
+    const u = clipSegment(a0, b0, crop);
+    if (!u) return;
+    const [u0, u1] = u;
+    const thick = (cue.thickness || 12) * k720;
+    drawBeam(addTo(front), name, {
+      a: lerp(a0, b0, u0), b: lerp(a0, b0, u1),
+      keys: [[t0 + (t1 - t0) * u0, 0], [t0 + (t1 - t0) * u1, 100]],
+      th0: thick, th1: Math.max(2, thick * 0.6), len: (cue.length || 14) / Math.max(0.05, u1 - u0),
+    }, look);
+  };
+  // A 3D bolt, from its samples. A straight line in 3D is a straight line in the picture, so each run of the leg is
+  // one Beam; perspective only changes how fast the bolt moves along it (keyed at every sample) and how thick it is.
+  const beam3d = (name, samples, look, cue) => {
+    if (!Array.isArray(samples) || samples.length < 2) return;
+    const S = samples.map((q) => ({ t: +q.t, p: [+q.p[0], +q.p[1]], s: Math.min(6, Math.max(0.05, +q.s || 1)), z: +q.z || 0 }));
+    // split where the bolt crosses the subject's plane: in front of the performer, or behind them
+    const runs = []; let cur = [S[0]];
+    for (let i = 1; i < S.length; i++) {
+      const a = S[i - 1], b = S[i];
+      if ((a.z < -1e-4) !== (b.z < -1e-4) && Math.abs(a.z - b.z) > 1e-6) {
+        const f = Math.min(1, Math.max(0, a.z / (a.z - b.z)));
+        const m = { t: a.t + (b.t - a.t) * f, p: lerp(a.p, b.p, f), s: a.s + (b.s - a.s) * f, z: 0 };
+        cur.push(m); runs.push(cur); cur = [m];
+      }
+      cur.push(b);
+    }
+    runs.push(cur);
+    const full = Math.hypot(S.at(-1).p[0] - S[0].p[0], S.at(-1).p[1] - S[0].p[1]) || 1e-6;
+    const thick = (cue.thickness || 12) * k720;
+    runs.forEach((run, ri) => {
+      if (run.length < 2) return;
+      const isBehind = run.some((q) => q.z < -1e-4);
+      const a0 = run[0].p, b0 = run.at(-1).p, d = [b0[0] - a0[0], b0[1] - a0[1]], dd = d[0] * d[0] + d[1] * d[1];
+      if (dd < 1e-10) return;
+      const u = clipSegment(a0, b0, crop);
+      if (!u) return;
+      const [u0, u1] = u;
+      const fOf = (q) => ((q.p[0] - a0[0]) * d[0] + (q.p[1] - a0[1]) * d[1]) / dd;   // 0 at a0 … 1 at b0
+      const pts = run.map((q) => ({ ...q, f: fOf(q) }));
+      const at = (f) => {                                                // time and scale where the bolt is at fraction f
+        for (let i = 1; i < pts.length; i++) {
+          const p = pts[i - 1], q = pts[i];
+          if (f <= q.f + 1e-9 || i === pts.length - 1) { const w = q.f - p.f > 1e-9 ? Math.min(1, Math.max(0, (f - p.f) / (q.f - p.f))) : 0; return { t: p.t + (q.t - p.t) * w, s: p.s + (q.s - p.s) * w }; }
+        }
+        return pts[0];
+      };
+      const A = at(u0), B = at(u1), span = u1 - u0;
+      const keys = [[A.t, 0], ...pts.filter((q) => q.f > u0 + 1e-6 && q.f < u1 - 1e-6).map((q) => [q.t, ((q.f - u0) / span) * 100]), [B.t, 100]];
+      const visLen = Math.sqrt(dd) * span;
+      const tag = runs.length > 1 ? (isBehind ? ' (behind)' : ' (front)') + (runs.length > 2 ? ` ${ri + 1}` : '') : '';
+      drawBeam(addTo(isBehind ? behind : front), name + tag, {
+        a: lerp(a0, b0, u0), b: lerp(a0, b0, u1), keys,
+        th0: Math.max(1.5, thick * A.s), th1: Math.max(1.5, thick * B.s), len: ((cue.length || 14) * full) / Math.max(1e-6, visLen),
+      }, look);
+      if (isBehind) behindSpans.push([A.t, B.t]);
+    });
+  };
+  // The flash where a bolt strikes: a small hot star that bursts out and fades in about a tenth of a second, in the
+  // bolt's colour (a flat disc reads as a white blob, not as energy).
   const spark = (name, t, at, look, size) => {
     if (!inCrop(at)) return;
+    const add = addTo(front);
     const L = LOOKS[look] || LOOKS.red;
-    add('layer.newShape', { kind: 'ellipse', name, size: [size, size], fill: L.inside, position: px(at) });
+    const end = Math.min(spec.duration, t + 0.14);
+    add('layer.newShape', { kind: 'star', name, size: [size, size], fill: L.inside, position: px(at) });
     add('layer.setBlendMode', { layers: ['#1'], mode: 'Add' });
-    add('layer.timing', { layers: ['#1'], in: r2(t), out: r2(Math.min(spec.duration, t + 0.22)) });
+    add('layer.timing', { layers: ['#1'], in: r2(t), out: r2(end) });
+    add('prop.set', { layer: '#1', path: 'transform/rotation', value: Math.round((at[0] * 997 + at[1] * 613) % 72) });
     add('prop.addKey', { layer: '#1', path: 'transform/opacity', time: r2(t), timeBase: 'comp', value: 100 });
-    add('prop.addKey', { layer: '#1', path: 'transform/opacity', time: r2(t + 0.16), timeBase: 'comp', value: 0 });
-    add('prop.addKey', { layer: '#1', path: 'transform/scale', time: r2(t), timeBase: 'comp', value: [60, 60, 100] });
-    add('prop.addKey', { layer: '#1', path: 'transform/scale', time: r2(t + 0.16), timeBase: 'comp', value: [320, 320, 100] });
+    add('prop.addKey', { layer: '#1', path: 'transform/opacity', time: r2(end), timeBase: 'comp', value: 0 });
+    add('prop.addKey', { layer: '#1', path: 'transform/scale', time: r2(t), timeBase: 'comp', value: [35, 35, 100] });
+    add('prop.addKey', { layer: '#1', path: 'transform/scale', time: r2(end), timeBase: 'comp', value: [150, 150, 100] });
     add('effect.apply', { effect: 'ec.stylize.glow', layers: ['#1'] });
     const g = (p, value) => add('prop.set', { layer: '#1', path: `effects/#1/${p}`, value });
-    g('based', 0); g('threshold', 20); g('radius', 60); g('intensity', 3); g('glowOperation', 1); g('colors', 1); g('colorA', hex(L.glow)); g('colorB', hex(L.outside)); g('colorLooping', 0);
+    g('based', 0); g('threshold', 20); g('radius', Math.round(size * 0.9)); g('intensity', 2.5); g('glowOperation', 1); g('colors', 1); g('colorA', hex(L.glow)); g('colorB', hex(L.outside)); g('colorLooping', 0);
   };
   for (const c of spec.cues || []) {
     if (c.skip) continue;
@@ -142,18 +223,52 @@ export function buildCommands(spec) {
     const t0 = Math.max(0, c.t), dur = Math.max(0.01, c.dur || 0.28), t1 = t0 + dur;
     const out = Math.max(0.01, c.out || dur * 0.8);
     const tag = String(c.id ?? n + 1).padStart(2, '0');
+    const legs = Array.isArray(c.legs) ? c.legs : null;
+    const legIn = legs?.find((l) => l.leg === 'in'), legOut = legs?.find((l) => l.leg === 'out');
+    const incoming = () => (legIn ? beam3d(`Bolt ${tag}`, legIn.samples, c.look, c) : beam(`Bolt ${tag}`, t0, t1, c.from, c.to, c.look, c));
     if (c.kind === 'deflect' && c.via) {
-      beam(`Bolt ${tag}`, t0, t1, c.from, c.to, c.look, c);
-      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.06));
-      beam(`Bolt ${tag} ricochet`, t1, t1 + out, c.to, c.via, c.look, c);
+      incoming();
+      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.045));
+      if (legOut) beam3d(`Bolt ${tag} ricochet`, legOut.samples, c.look, c);
+      else beam(`Bolt ${tag} ricochet`, t1, t1 + out, c.to, c.via, c.look, c);
     } else if (c.kind === 'hit') {
-      beam(`Bolt ${tag}`, t0, t1, c.from, c.to, c.look, c);
-      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.05));
+      incoming();
+      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.04));
     } else {
-      beam(`Bolt ${tag}`, t0, t1, c.from, c.to, c.look, c);
+      incoming();
     }
   }
-  return cmds;
+  // The performer, cut out of a second copy of the footage and laid over the bolts that pass behind them. One copy
+  // per point marked on the subject, covering only the bolts within 1.5 s of it (tracking a matte is slow, so each
+  // copy is tracked, Object Matte, just through the moments its bolts are behind the performer).
+  const subject = (Array.isArray(spec.subject) ? spec.subject : []).filter((q) => Array.isArray(q?.p) && q.p.length === 2);
+  if (behindSpans.length && subject.length) {
+    const add = addTo(cut);
+    const mid = (sp) => (sp[0] + sp[1]) / 2;
+    const groups = subject.map(() => []);
+    for (const sp of behindSpans) {
+      let best = -1, bd = 1.5;
+      subject.forEach((q, i) => { const d = Number.isFinite(+q.t) ? Math.abs(+q.t - mid(sp)) : 0; if (d <= bd) { bd = d; best = i; } });
+      if (best >= 0) groups[best].push(sp);
+    }
+    if (spec.segModel && groups.some((g) => g.length)) add('roto.model.select', { id: spec.segModel, wait: true });
+    subject.forEach((q, i) => {
+      const g = groups[i]; if (!g.length) return;
+      const in0 = Math.max(0, Math.min(...g.map((x) => x[0])) - 0.1), out0 = Math.min(spec.duration, Math.max(...g.map((x) => x[1])) + 0.1);
+      const t = Math.min(out0, Math.max(in0, Number.isFinite(+q.t) ? +q.t : (in0 + out0) / 2));
+      const frame = Math.round(t * fr);
+      add('file.import', { paths: [spec.video], addToComp: true });
+      add('layer.setSwitch', { layers: ['#1'], switch: 'audio', value: false });
+      add('layer.rename', { layer: '#1', name: `Subject ${i + 1}` });
+      add('objectMatte.apply', {
+        layer: '#1', point: px(q.p), frame, track: true,
+        before: Math.min(600, frame - Math.floor(in0 * fr) + 3), after: Math.min(600, Math.ceil(out0 * fr) - frame + 3),
+      });
+      add('objectMatte.propagate', { layer: '#1', direction: 'both', wait: true });
+      add('layer.timing', { layers: ['#1'], in: r2(Math.floor(in0 * fr) / fr), out: r2(out0) });
+    });
+  }
+  return [...head, ...behind, ...cut, ...front];
 }
 
 /** The part [u0, u1] of the segment a→b that lies inside rect [x0, y0, x1, y1], or null when none of it does. */

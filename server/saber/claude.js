@@ -19,6 +19,9 @@ For every cue decide:
   scene calls for it. Keep one consistent colour for one shooter.
 - dur: flight time in seconds (0.18 for a short fast bolt across a close frame, up to 0.45 for a long crossing).
 - note: one short sentence for the editor.
+- body: a point in the middle of the performer's torso in that frame (used to cut them out so bolts can pass behind them).
+- A cue marked "blade": true was found from the blade's own motion (a swing that stops dead or snaps back): its "to" is already on the
+  blade where the bolt meets it, so keep it a deflect and keep that "to" unless the frame clearly shows no lit saber there.
 Return the cues in the same order with the same ids. Be decisive and concrete.`;
 
 const SCHEMA = {
@@ -43,8 +46,9 @@ const SCHEMA = {
           via: { type: 'array', items: { type: 'number' }, description: 'Exactly two numbers [x, y], normalised 0..1 (repeat "to" when not a deflect).' },
           dur: { type: 'number' },
           note: { type: 'string' },
+          body: { type: 'array', items: { type: 'number' }, description: 'Exactly two numbers [x, y]: a point in the middle of the performer’s torso in this frame (not on a blade, arm or hair); [0, 0] when no one is in frame.' },
         },
-        required: ['id', 'keep', 'confidence', 'kind', 'look', 'from', 'to', 'via', 'dur', 'note'],
+        required: ['id', 'keep', 'confidence', 'kind', 'look', 'from', 'to', 'via', 'dur', 'note', 'body'],
       },
     },
   },
@@ -68,10 +72,12 @@ function textOf(msg) { return msg.content.filter((b) => b.type === 'text').map((
  * Plan the cues. frames: [{ id, jpeg (base64, no prefix) }], cues: the sheet, comp: { width, height, duration }.
  * Returns { summary, cues: [...], usage, model }.
  */
-export async function planCues({ frames, cues, comp, notes }) {
+export async function planCues({ frames, cues, comp, notes, cadence }) {
   const { Anthropic, client: c, model } = await client();
   const content = [];
-  content.push({ type: 'text', text: `Video: ${comp.width}x${comp.height}, ${comp.duration.toFixed(1)} s. ${notes ? 'Editor notes: ' + notes : ''}\nCue sheet (times in seconds; "from"/"to" are the editor's current guesses):\n${JSON.stringify(cues.map((q) => ({ id: q.id, t: Math.round(q.t * 100) / 100, dur: q.dur, score: q.score, kind: q.kind, look: q.look, from: q.from, to: q.to })), null, 0)}` });
+  // cadence: a one-paragraph summary of timings measured from a reference clip the editor chose (see the Cadence card)
+  const ref = cadence ? `\nReference cadence the editor wants this edit to feel like (measured from a reference clip; prefer these flight times and keep the rhythm, but the frames still decide what is a real shot): ${cadence}` : '';
+  content.push({ type: 'text', text: `Video: ${comp.width}x${comp.height}, ${comp.duration.toFixed(1)} s. ${notes ? 'Editor notes: ' + notes : ''}${ref}\nCue sheet (times in seconds; "from"/"to" are the editor's current guesses):\n${JSON.stringify(cues.map((q) => ({ id: q.id, t: Math.round(q.t * 100) / 100, dur: q.dur, score: q.score, kind: q.kind, look: q.look, from: q.from, to: q.to, ...(q.blade ? { blade: true } : {}) })), null, 0)}` });
   for (const f of frames) {
     content.push({ type: 'text', text: `Frame for cue ${f.id} at ${Number(f.t).toFixed(2)} s:` });
     content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: f.jpeg } });

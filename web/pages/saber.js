@@ -8,6 +8,7 @@
 import { h, clear, button, toast, fmtBytes, timeAgo, progressBar, code, copyText } from '../lib/ui.js';
 import { api, watchJob } from '../lib/api.js';
 import { getCtx, clamp, fmtTimeMs } from '../lib/audio.js';
+import { makePhysics, times, r3, SWING_FR, PHYS_DEFAULT, D3_DEFAULT, CAM_DEFAULT } from '../lib/saber-physics.js';
 
 const KINDS = { shot: 'Shot (flies through)', hit: 'Hit (lands with a spark)', deflect: 'Deflect (off the blade)' };
 let S = null;
@@ -18,12 +19,12 @@ export async function mount(el) {
   el.append(
     h('div.page-head', h('div.eyebrow.prism', 'tool 05'), h('h2', 'Saber Cut'),
       h('p', 'Blaster fire for your lightsaber videos. The sound gets scanned for shots, you aim each bolt on the frame, Claude checks the plan against the picture, and EffectCraft renders the beams, glow and sparks.')),
-    h('div.tabs', ['edit', 'projects', 'connect', 'how'].map((t) => h('button', { class: t === S.tab ? 'active' : '', dataset: { tab: t }, onclick: () => { S.tab = t; render(); } }, { edit: 'Edit', projects: 'Projects', connect: 'Connect', how: 'How it works' }[t]))),
+    h('div.tabs', ['edit', 'auto', 'projects', 'connect', 'how'].map((t) => h('button', { class: t === S.tab ? 'active' : '', dataset: { tab: t }, onclick: () => { S.tab = t; render(); } }, { edit: 'Edit', auto: 'Auto', projects: 'Projects', connect: 'Connect', how: 'How it works' }[t]))),
     h('div#sb-body', { style: { marginTop: '1.2rem' } }),
   );
   await refresh();
   render();
-  return () => { saveSheet(); cancelAnimationFrame(S.raf); for (const stop of S.watchers.values()) stop(); S.hidden?.remove(); S = null; };
+  return () => { saveSheet(); clearTimeout(S.autoTimer); cancelAnimationFrame(S.raf); for (const stop of S.watchers.values()) stop(); S.hidden?.remove(); S = null; };
 }
 // Each video's cue sheet is kept in this browser, so switching videos (or coming back tomorrow) loses nothing.
 const SHEETS_KEY = 'kaleido.saber.sheets';
@@ -31,11 +32,11 @@ function loadSheets() { try { return JSON.parse(localStorage.getItem(SHEETS_KEY)
 function saveSheet() {
   if (!S?.video) return;
   const all = loadSheets();
-  all[S.video.id] = { cues: S.cues.map((c) => ({ ...c, traits: undefined })), name: S.name, at: Date.now() };
+  all[S.video.id] = { cues: S.cues.map((c) => ({ ...c, traits: undefined })), name: S.name, cam: S.cam, subject: S.subject, at: Date.now() };
   try { localStorage.setItem(SHEETS_KEY, JSON.stringify(all)); } catch { /* storage off: the sheet lives for this visit only */ }
 }
 async function refresh() {
-  try { S.status = await api.get('/api/saber/status'); S.videos = await api.get('/api/saber/videos'); } catch (e) { toast(e.message, 'bad'); }
+  try { S.status = await api.get('/api/saber/status'); S.videos = await api.get('/api/saber/videos'); S.cadences = await api.get('/api/saber/cadence'); } catch (e) { toast(e.message, 'bad'); }
 }
 function render() {
   const body = document.getElementById('sb-body'); if (!body) return;
@@ -49,6 +50,7 @@ function render() {
     if (list) { list.scrollTop = S.listTop; revealRow(list); if (listFocused) list.focus({ preventScroll: true }); }
     paintCues();
   }
+  if (S.tab === 'auto') { S.runEls = null; body.append(autoTab()); }
   if (S.tab === 'projects') body.append(projectsTab());
   if (S.tab === 'connect') body.append(connectTab());
   if (S.tab === 'how') body.append(howTab());
@@ -61,7 +63,7 @@ function editTab() {
   return h('div.sb-edit',
     warn,
     h('div.sb-grid',
-      h('div.stack', videoCard(), detectCard(), claudeCard()),
+      h('div.stack', videoCard(), detectCard(), cadenceCard(), claudeCard()),
       h('div.stack', stageCard(), cuesCard(), buildCard()),
     ),
   );
@@ -142,7 +144,9 @@ function pickVideo(v) {
   saveSheet();
   const saved = loadSheets()[v.id];
   S.video = v; S.cues = saved?.cues || []; S.sel = -1; S.aim = null; S.plan = null; S.comp = null; S.view = null; S.project = null;
-  S.name = saved?.name || `${v.title} saber cut`;
+  S.name = saved?.name || `${v.title} saber cut`; S.autoRun = null;
+  S.cam = saved?.cam || CAM_DEFAULT;          // how far the camera stands from the subject (3D deflects)
+  S.subject = saved?.subject || [];           // points on the performer, so bolts behind them get hidden by them
   S.crop = S.crops.get(v.id) || [0, 0, 1, 1];
   render();
 }
@@ -190,7 +194,7 @@ function stageCard() {
       h('label.toggle', h('input', { type: 'checkbox', checked: true, onchange: (e) => { S.previewOff = !e.target.checked; } }), 'preview bolts'),
     ),
     timeline,
-    h('p.muted.sb-aimhelp#sb-aimhelp', 'Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
+    h('p.muted.sb-aimhelp#sb-aimhelp', 'Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. For a deflect, ⟋ mark blade (hilt H, then tip T on the impact frame) lets physics bounce the bolt off it; ↻ mark swing adds the blade\'s motion. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
   );
 }
 function paintMeta() {
@@ -240,18 +244,41 @@ function stageXY(e) {
   return [clamp((e.clientX - r.left - cr.x) / cr.w, -cr.x / cr.w, (r.width - cr.x) / cr.w), clamp((e.clientY - r.top - cr.y) / cr.h, -cr.y / cr.h, (r.height - cr.y) / cr.h)];
 }
 function onStage(e) {
+  if (S.aim === 'subject') {   // a point on the performer, on the frame showing now
+    const p = stageXY(e);
+    if (p[0] < S.crop[0] || p[0] > S.crop[2] || p[1] < S.crop[1] || p[1] > S.crop[3]) { toast('Click on the performer, inside the picture', 'bad'); return; }
+    S.subject = [...(S.subject || []), { p: p.map(r3), t: r3(S.videoEl.currentTime) }]; S.aim = null; saveSheet(); paintCues();
+    toast(`Subject point ${S.subject.length} marked. Add more on the head, arms or anything Classic segmentation might miss.`, 'ok'); return;
+  }
   const c = S.cues[S.sel]; if (!c) { toast('Select a cue first (or scan to find some)', ''); return; }
   const p = stageXY(e);
   const r = S.over.getBoundingClientRect(), cr = contentRect(r.width, r.height);
   const near = (q) => q && Math.hypot((q[0] - p[0]) * cr.w, (q[1] - p[1]) * cr.h) < 14;
-  if (near(c.from)) { S.drag = 'from'; return; } if (near(c.to)) { S.drag = 'to'; return; } if (near(c.via)) { S.drag = 'via'; return; }
+  // marking the blade (on the impact frame) or its swing (a couple of frames later): two clicks, hilt end then tip
+  if (/^(blade|swing)[01]$/.test(S.aim || '')) {
+    const key = S.aim.slice(0, 5), end = Number(S.aim[5]);
+    c[key] = c[key] || [p, p]; c[key][end] = p;
+    if (!end) { c[key][1] = p; S.aim = key + '1'; } else { S.aim = null; afterBlade(c); }
+    c.edited = true; paintCues(); return;
+  }
+  const handle = PT_KEYS.find((k) => (k.startsWith('blade') || k.startsWith('swing') ? c.kind === 'deflect' : true) && near(getPt(c, k)));
+  if (handle) { S.drag = handle; return; }
   if (!c.from || S.aim === 'from') { c.from = p; S.aim = 'to'; }
-  else if (!c.to || S.aim === 'to') { c.to = p; S.aim = c.kind === 'deflect' ? 'via' : null; }
-  else if (c.kind === 'deflect') { c.via = p; S.aim = null; }
+  else if (!c.to || S.aim === 'to') { c.to = p; S.aim = c.kind === 'deflect' && !c.phys ? 'via' : null; }
+  else if (c.kind === 'deflect') { c.via = p; c.phys = false; c.viaHand = true; S.aim = null; }
   else { c.from = p; S.aim = 'to'; }
-  c.edited = true; paintCues();
+  c.edited = true; if (c.phys) bounce(c); paintCues();
 }
-function onStageMove(e) { if (!S.drag) return; const c = S.cues[S.sel]; if (!c) return; c[S.drag] = stageXY(e); c.edited = true; }
+function onStageMove(e) {
+  if (!S.drag) return; const c = S.cues[S.sel]; if (!c) return;
+  setPt(c, S.drag, stageXY(e)); c.edited = true;
+  if (S.drag === 'via') { c.phys = false; c.viaHand = true; }   // placing C by hand overrides the bounce
+  else if (c.phys) bounce(c);                // moving A, B or the blade re-bounces live
+}
+// points a cue can carry: the path (A, B, C) and, on deflects, the blade at impact (hilt, tip) and a few frames later
+const PT_KEYS = ['from', 'to', 'via', 'blade0', 'blade1', 'swing0', 'swing1'];
+function getPt(c, k) { return k.length === 6 && /\d$/.test(k) ? c[k.slice(0, 5)]?.[Number(k[5])] : c[k]; }
+function setPt(c, k, p) { if (k.length === 6 && /\d$/.test(k)) { const key = k.slice(0, 5); c[key] = c[key] || [p, p]; c[key][Number(k[5])] = p; } else c[k] = p; }
 const LOOK_RGB = { red: '255,42,26', green: '60,255,74', blue: '58,140,255', yellow: '255,210,30', purple: '178,77,255', white: '220,239,255' };
 function drawOverlay() {
   if (!S) return;
@@ -276,9 +303,30 @@ function drawOverlay() {
   g.save(); g.beginPath();
   const [px0, py0] = P([cp[0], cp[1]]), [px1, py1] = P([cp[2], cp[3]]);
   g.rect(px0, py0, px1 - px0, py1 - py0); g.clip();
+  // a 3D leg: head and tail are found in the world and projected, so the bolt grows as it nears the camera and
+  // shrinks into the distance; behind the subject it is drawn faint (in the render the performer hides it)
+  const leg3 = (samples, rgb) => {
+    const t0 = samples[0].t, t1 = samples.at(-1).t; if (now < t0 || now > t1) return;
+    const at = (t) => { const f = clamp((t - t0) / Math.max(1e-6, t1 - t0), 0, 1) * (samples.length - 1), i = Math.min(samples.length - 2, Math.floor(f)), u = f - i, a = samples[i], b = samples[i + 1];
+      return { p: [a.p[0] + (b.p[0] - a.p[0]) * u, a.p[1] + (b.p[1] - a.p[1]) * u], s: a.s + (b.s - a.s) * u, z: a.z + (b.z - a.z) * u }; };
+    const hd = at(now), tl = at(now - 0.14 * (t1 - t0)), sc = Math.min(6, hd.s);
+    g.globalAlpha = hd.z < 0 && tl.z < 0 ? 0.35 : 1;
+    const [x0, y0] = P(tl.p), [x1, y1] = P(hd.p);
+    g.lineCap = 'round';
+    g.strokeStyle = `rgba(${rgb},.35)`; g.lineWidth = 26 * k * sc; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    g.strokeStyle = `rgba(${rgb},.9)`; g.lineWidth = 10 * k * sc; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.95)'; g.lineWidth = 4 * k * sc; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    g.globalAlpha = 1;
+  };
   if (!S.previewOff) for (const c of S.cues) {
     if (c.skip || !c.from || !c.to) continue;
     const rgb = LOOK_RGB[c.look] || LOOK_RGB.red, T = times(c);
+    const legs = legsOf(c);
+    if (legs) {
+      for (const l of legs) leg3(l.samples, rgb);
+      if ((c.kind === 'hit' || c.kind === 'deflect') && now >= T.m && now <= T.m + 0.16) spark(c.to, (now - T.m) / 0.16, rgb);
+      continue;
+    }
     if (now >= T.s && now <= T.m) bolt(c.from, c.to, (now - T.s) / Math.max(1e-3, T.m - T.s), rgb, k);
     if ((c.kind === 'hit' || c.kind === 'deflect') && now >= T.m && now <= T.m + 0.16) spark(c.to, (now - T.m) / 0.16, rgb);
     if (c.kind === 'deflect' && c.via && now >= T.m && now <= T.e) bolt(c.to, c.via, (now - T.m) / Math.max(1e-3, T.e - T.m), rgb, k);
@@ -294,8 +342,16 @@ function drawOverlay() {
     if (c.kind === 'deflect' && c.to && c.via) { g.beginPath(); g.moveTo(...P(c.to)); g.lineTo(...P(c.via)); g.stroke(); }
     g.setLineDash([]);
     const dot = (p, label, fill) => { if (!p) return; const [x, y] = P(p); g.fillStyle = fill; g.beginPath(); g.arc(x, y, 9, 0, Math.PI * 2); g.fill(); g.fillStyle = '#07060c'; g.font = 'bold 10px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, x, y); };
-    dot(c.from, 'A', '#f4efe6'); dot(c.to, 'B', `rgb(${rgb})`); if (c.kind === 'deflect') dot(c.via, 'C', '#c8ff3a');
+    if (c.kind === 'deflect') {   // the blade at impact (solid) and a few frames later (dashed), for the bounce
+      const line = (seg, dash, alpha) => { if (!seg) return; g.setLineDash(dash); g.strokeStyle = `rgba(94,242,255,${alpha})`; g.lineWidth = 4; g.lineCap = 'round'; g.beginPath(); g.moveTo(...P(seg[0])); g.lineTo(...P(seg[1])); g.stroke(); g.setLineDash([]); };
+      line(c.swing, [5, 6], 0.45); line(c.blade, [], 0.8);
+      if (c.swing) { dot(c.swing[0], 'h', 'rgba(94,242,255,.55)'); dot(c.swing[1], 't', 'rgba(94,242,255,.55)'); }
+      if (c.blade) { dot(c.blade[0], 'H', '#5ef2ff'); dot(c.blade[1], 'T', '#5ef2ff'); }
+    }
+    dot(c.from, 'A', '#f4efe6'); dot(c.to, 'B', `rgb(${rgb})`); if (c.kind === 'deflect') dot(c.via, c.phys ? '⟲' : 'C', '#c8ff3a');
   }
+  // points marked on the performer (bolts passing behind them are hidden by them in the render)
+  for (const q of S.subject || []) { const [x, y] = P(q.p); g.strokeStyle = '#ff5ad1'; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 8, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.arc(x, y, 2, 0, Math.PI * 2); g.fillStyle = '#ff5ad1'; g.fill(); }
   // the timeline strip
   const tl = document.getElementById('sb-timeline');
   if (tl && v.duration) {
@@ -329,11 +385,6 @@ function drawOverlay() {
 // ---------------------------------------------------------------------------------------------------- cue timing
 // A cue has a start (t), a landing / deflect point (t + dur) and, for a deflect, an end (t + dur + out).
 // Shots and hits end where they land, so they have just a start and an end.
-const r3 = (n) => Math.round(n * 1000) / 1000;
-function times(c) {
-  const s = c.t, m = c.t + (c.dur || 0.28);
-  return { s, m, e: c.kind === 'deflect' ? m + (c.out || (c.dur || 0.28) * 0.8) : m };
-}
 /** Moves one of a cue's times (s, m, e) or the whole cue ('move', to a new start) without letting them cross. */
 function setTime(c, which, v) {
   const T = times(c), f = 1 / fpsOf(), D = S.comp?.duration || S.videoEl?.duration || 1e9, dfl = c.kind === 'deflect';
@@ -343,8 +394,21 @@ function setTime(c, which, v) {
   else if (which === 'm') T.m = clamp(v, T.s + f, T.e - f);
   else if (which === 'e') { T.e = clamp(v, (dfl ? T.m : T.s) + f, D); if (!dfl) T.m = T.e; }
   c.t = r3(T.s); c.dur = r3(T.m - T.s); if (dfl) c.out = r3(T.e - T.m);
-  c.edited = true;
+  c.edited = true; c.timed = true;   // timed by hand: cadence profiles measure flight times from these
+  if (dfl && which === 'e') c.phys = false;          // a hand-set end overrides the bounce's timing
+  else if (dfl && c.phys) bounce(c);                 // a faster or slower bolt comes off faster or slower
 }
+// ---------------------------------------------------------------------------------------------------- deflect physics
+// (the maths lives in ../lib/saber-physics.js, shared with the server's Auto mode)
+const PHYS = makePhysics({ comp: () => S?.comp, crop: () => S?.crop, cam: () => S?.cam, fps: () => fpsOf(), cadence: () => activeCadence() });
+const { V, toU, fromU, deg, rad, d3Of, camZ, is3D, scaleAt, project, unproject, A3, B3, C3, bladeGeom, bladeVel, vIn, where, impactOf, physParams, bounce, traceOut, legSamples, legsOf } = PHYS;
+const aspect = PHYS.aspect;
+/** Once the blade is marked: if C was never placed by hand, let physics bounce the bolt. */
+function afterBlade(c) {
+  if (c.via && c.viaHand) { toast('Blade marked. C was placed by hand, so it stays; press ⟲ Bounce to let physics take over.'); return; }
+  if (bounce(c)) toast(`Blade marked. The bolt now bounces off it (bounce ${physParams().bounce}, slide ${physParams().slide}${physParams().from ? `, from "${physParams().from}"` : ''}).`, 'ok');
+}
+
 /** Keeps the sheet in time order after a retime, with the same cue still selected. */
 function commitTiming(c) {
   S.cues.sort((a, b) => a.t - b.t); S.sel = S.cues.indexOf(c); paintCues();
@@ -412,7 +476,165 @@ function detectCard() {
     h('div#sb-scan', { style: { marginTop: '0.6rem' } }),
   );
 }
-function newCue(t, score, src) { return { id: 0, t: Math.round(t * 1000) / 1000, dur: 0.28, score, src, kind: 'shot', look: S.look, from: null, to: null, via: null, skip: false, note: '' }; }
+function newCue(t, score, src) {
+  const p = activeCadence()?.stats;   // a chosen reference profile sets the flight and ricochet times of new cues
+  return { id: 0, t: Math.round(t * 1000) / 1000, dur: p?.flight?.p50 || 0.28, out: p?.ricochet?.p50 || undefined, score, src, kind: 'shot', look: S.look, from: null, to: null, via: null, skip: false, note: '' };
+}
+
+// ---------------------------------------------------------------------------------------------------- cadence
+// A cadence profile is the rhythm of blaster fire measured from a reference clip (a film scene, a fan film, a
+// creator's video): how far apart shots come, how they bunch into volleys, how long a bolt flies and how long a
+// ricochet lasts. Only these numbers are kept, never the footage. A profile then times new cues, flags detections
+// that break the rhythm, and tells Claude what the edit should feel like.
+const VOLLEY_GAP = 0.8;   // shots closer together than this belong to one volley
+const CAD_KEY = 'kaleido.saber.cadence';
+function quant(arr, p) {
+  const a = [...arr].sort((x, y) => x - y); if (!a.length) return null;
+  const i = (a.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+  return r3(a[lo] + (a[hi] - a[lo]) * (i - lo));
+}
+const spread = (arr) => (arr.length ? { p25: quant(arr, 0.25), p50: quant(arr, 0.5), p75: quant(arr, 0.75), min: quant(arr, 0) } : null);
+/** Measures the kept cues of a sheet. Gaps and volleys come from every kept cue; flight and ricochet only from cues timed by hand. */
+function measure(cues) {
+  const kept = cues.filter((c) => !c.skip).sort((a, b) => a.t - b.t);
+  if (kept.length < 3) return null;
+  const gaps = kept.slice(1).map((c, i) => r3(c.t - kept[i].t));
+  const inner = gaps.filter((g) => g <= VOLLEY_GAP), pauses = gaps.filter((g) => g > VOLLEY_GAP);
+  const volleys = []; let n = 1;
+  for (const g of gaps) { if (g <= VOLLEY_GAP) n++; else { volleys.push(n); n = 1; } }
+  volleys.push(n);
+  const timed = kept.filter((c) => c.timed);
+  const deflects = timed.filter((c) => c.kind === 'deflect');
+  const mix = { shot: 0, hit: 0, deflect: 0 }; for (const c of kept) mix[c.kind] = (mix[c.kind] || 0) + 1;
+  const span = kept.at(-1).t - kept[0].t;
+  // every deflect: exactly when it met the blade and, where the blade and C were placed by hand, how it came off
+  const impacts = kept.filter((c) => c.kind === 'deflect' && c.timed).map((c) => {
+    const im = impactOf(c), next = kept.find((q) => q.t > times(c).m);
+    return im && { ...im, measured: !!(c.blade && c.via && !c.phys), nextShot: next ? r3(next.t - im.t) : null };
+  }).filter(Boolean);
+  const real = impacts.filter((x) => x.measured);
+  const vals = (k) => real.map((x) => x[k]).filter((v) => v != null && Number.isFinite(v));
+  const physics = real.length ? {
+    measured: real.length, swingShare: r3(real.filter((x) => x.swing).length / real.length),
+    bounce: spread(vals('bounce')), slide: spread(vals('slide')), vin: spread(vals('vin')), vout: spread(vals('vout')),
+    keep: spread(real.filter((x) => x.vin && x.vout != null).map((x) => r3(x.vout / x.vin))),
+    angleIn: spread(vals('angleIn')), angleOut: spread(vals('angleOut')),
+    // out of the picture plane: how often a ricochet came at the camera or went off behind the subject
+    toCamera: r3(real.filter((x) => x.heading === 'towards the camera').length / real.length),
+    behind: r3(real.filter((x) => x.heading === 'away, behind the subject').length / real.length),
+  } : null;
+  return {
+    impacts: impacts.slice(0, 80), physics, afterImpact: spread(impacts.map((x) => x.nextShot).filter((v) => v != null)),
+    shots: kept.length, timed: timed.length, span: r3(span), rate: span > 0 ? r3((kept.length - 1) / span) : null,
+    gap: spread(inner.length ? inner : gaps), pause: spread(pauses),
+    volley: { median: quant(volleys, 0.5), max: Math.max(...volleys), count: volleys.length },
+    flight: spread(timed.map((c) => c.dur)), ricochet: spread(deflects.map((c) => { const T = times(c); return T.e - T.m; })),
+    mix: Object.fromEntries(Object.entries(mix).map(([k, v]) => [k, r3(v / kept.length)])),
+  };
+}
+/** The measurements as one plain sentence (shown on the card and handed to Claude). */
+function cadenceText(s) {
+  if (!s) return '';
+  const pct = (x) => `${Math.round((x || 0) * 100)}%`, sec = (x) => `${x.toFixed(2)} s`;
+  const parts = [`${s.shots} shots over ${sec(s.span)}${s.rate ? ` (${s.rate.toFixed(1)} per second)` : ''}.`];
+  if (s.volley.count > 1 || s.volley.median > 1) parts.push(`Volleys of about ${s.volley.median} (up to ${s.volley.max}).`);
+  if (s.gap) parts.push(`Shots ${sec(s.gap.p50)} apart within a volley (${sec(s.gap.p25)}–${sec(s.gap.p75)}, never closer than ${sec(s.gap.min)}).`);
+  if (s.pause) parts.push(`${sec(s.pause.p50)} between volleys.`);
+  if (s.flight) parts.push(`Bolts fly ${sec(s.flight.p50)} (${sec(s.flight.p25)}–${sec(s.flight.p75)}).`);
+  if (s.ricochet) parts.push(`Ricochets last ${sec(s.ricochet.p50)}.`);
+  parts.push(`${pct(s.mix.deflect)} deflects, ${pct(s.mix.hit)} hits, ${pct(s.mix.shot)} fly-throughs.`);
+  if (s.impacts?.length) parts.push(`Blade impacts at ${s.impacts.slice(0, 8).map((x) => `${x.t.toFixed(2)} s`).join(', ')}${s.impacts.length > 8 ? '…' : ''}${s.afterImpact ? `; the next shot follows ${sec(s.afterImpact.p50)} after an impact` : ''}.`);
+  const p = s.physics;
+  if (p) {
+    const b = [];
+    if (p.vin) b.push(`bolts arrive at ${p.vin.p50.toFixed(2)} frame heights/s`);
+    if (p.keep) b.push(`leave with ${pct(p.keep.p50)} of that speed`);
+    if (p.angleIn && p.angleOut) b.push(`come in ${Math.round(p.angleIn.p50)}° off square and leave ${Math.round(p.angleOut.p50)}° off`);
+    if (p.bounce) b.push(`bounce factor ${p.bounce.p50.toFixed(2)} (${p.bounce.p25.toFixed(2)}–${p.bounce.p75.toFixed(2)})`);
+    if (p.slide) b.push(`slide factor ${p.slide.p50.toFixed(2)}`);
+    b.push(`blade swing marked on ${pct(p.swingShare)}`);
+    if (p.toCamera || p.behind) b.push(`${pct(p.toCamera)} came off towards the camera and ${pct(p.behind)} went behind the subject`);
+    parts.push(`Deflect physics from ${p.measured} measured bounce${p.measured === 1 ? '' : 's'}: ${b.join(', ')}.`);
+  }
+  return parts.join(' ');
+}
+function activeCadence() {
+  let name = ''; try { name = localStorage.getItem(CAD_KEY) || ''; } catch { /* storage off */ }
+  return (S?.cadences || []).find((p) => p.name === name) || null;
+}
+function setActiveCadence(name) { try { if (name) localStorage.setItem(CAD_KEY, name); else localStorage.removeItem(CAD_KEY); } catch { /* storage off */ } paintCadence(); }
+function cadenceCard() {
+  return h('div.card', h('div.card-head', h('h3', h('span.step', '♪'), 'Cadence')),
+    h('p.muted', 'Learn the rhythm of blaster fire from a reference clip: a film scene you own, a fan film, a creator\'s video. Add it as a video, scan its sound for the shots, time a few deflects by hand (Start / Deflect / End), then save the measurements as a profile. Only the numbers are kept. Pick a profile to give your own edits the same feel.'),
+    h('div#sb-cad'));
+}
+function paintCadence() {
+  const box = document.getElementById('sb-cad'); if (!box) return;
+  const s = S.video ? measure(S.cues) : null, act = activeCadence();
+  const name = h('input.input', { placeholder: 'name it, e.g. corridor volley', value: S.cadName || '', oninput: (e) => { S.cadName = e.target.value; } });
+  const here = h('div.sb-cad-here',
+    h('div.sb-cad-label', 'This video\'s cadence'),
+    s ? h('p', cadenceText(s)) : h('p.muted', S.video ? 'Needs at least 3 kept cues. Scan the sound, or add cues by hand.' : 'Pick a video first.'),
+    s && !s.timed ? h('p.muted', 'No cue has been timed by hand yet, so flight and ricochet times will not be measured. Set Start / Deflect / End on a few of them first.') : null,
+    s ? h('div.row', name, button('Save as profile', { shape: 'leaf', kind: 'primary', size: 'sm', onclick: () => saveCadence(s) })) : null);
+  const list = (S.cadences || []).length ? h('div.sb-cad-list', S.cadences.map((p) => { const on = act?.name === p.name; return h('div.sb-cad-row', { class: on ? 'on' : '' },
+    h('div.sb-cad-head', h('b', p.name),
+      h('button.sb-use', { class: on ? 'on' : '', onclick: () => setActiveCadence(on ? '' : p.name), title: on ? 'Stop using this profile' : 'Use this profile' }, on ? '● in use' : 'use'),
+      h('button.sb-forget', { title: 'Delete this profile', onclick: () => deleteCadence(p.name) }, '✕')),
+    h('small', `${p.source ? 'from ' + p.source + ' · ' : ''}${cadenceText(p.stats)}`)); }))
+    : h('p.muted', 'No profiles yet.');
+  const use = act && S.video && S.cues.length ? h('div.row', { style: { marginTop: '0.5rem' } },
+    button('Time untimed cues like this', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: applyCadence, disabled: !act.stats.flight, title: act.stats.flight ? 'Sets flight and ricochet times on every cue you have not timed by hand' : 'This profile has no flight times (none of its cues were timed by hand)' }),
+    button('Check the rhythm', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: checkRhythm }),
+    button('Bounce the deflects', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: bounceAll, title: act.stats.physics ? 'Re-aims every deflect with a marked blade using this profile\'s bounce and slide' : 'This profile has no measured bounces, so the default physics is used' })) : null;
+  box.replaceChildren(...[here, h('div.sb-cad-label', { style: { marginTop: '0.7rem' } }, 'Profiles'), list, use].filter(Boolean));
+}
+async function saveCadence(stats) {
+  const name = (S.cadName || '').trim();
+  if (!name) { toast('Give the profile a name first', 'bad'); return; }
+  try {
+    const r = await api.post('/api/saber/cadence', { name, source: S.video?.title || '', stats });
+    S.cadences = r.profiles; S.cadName = ''; toast(`Saved "${name}"`, 'ok');
+    if (!activeCadence()) setActiveCadence(name); else paintCadence();
+  } catch (e) { toast(e.message, 'bad'); }
+}
+async function deleteCadence(name) {
+  if (!confirm(`Delete the cadence profile "${name}"?`)) return;
+  try { const r = await api.del(`/api/saber/cadence/${encodeURIComponent(name)}`); S.cadences = r.profiles; paintCadence(); } catch (e) { toast(e.message, 'bad'); }
+}
+function applyCadence() {
+  const p = activeCadence()?.stats; if (!p?.flight) return;
+  let n = 0;
+  for (const c of S.cues) {
+    if (c.timed) continue;
+    c.dur = p.flight.p50; c.out = p.ricochet?.p50 || undefined;
+    const D = S.comp?.duration; if (D && times(c).e > D) { c.dur = Math.max(1 / fpsOf(), r3(D - c.t)); c.out = undefined; }
+    if (c.kind === 'deflect' && c.phys) bounce(c);   // the new speed changes how it comes off
+    n++;
+  }
+  paintCues(); toast(`${n} cue${n === 1 ? '' : 's'} timed like "${activeCadence().name}"`, 'ok');
+}
+/** Re-aims every deflect whose blade is marked (and whose C was not placed by hand) with the physics in use. */
+function bounceAll() {
+  let n = 0, skipped = 0;
+  for (const c of S.cues) { if (c.kind !== 'deflect' || !c.blade) continue; if (c.viaHand) { skipped++; continue; } if (bounce(c)) n++; }
+  paintCues();
+  const p = physParams();
+  toast(n ? `${n} deflect${n === 1 ? '' : 's'} bounced (bounce ${p.bounce}, slide ${p.slide}).${skipped ? ` ${skipped} with C placed by hand ${skipped === 1 ? 'was' : 'were'} left alone.` : ''}` : 'No deflect has a marked blade yet: select one and use ⟋ mark blade.', n ? 'ok' : '');
+}
+/** Flags kept cues that come faster than anything in the reference (likely echoes or double detections). */
+function checkRhythm() {
+  const act = activeCadence(), min = act?.stats?.gap?.min; if (!min) return;
+  const limit = min * 0.6;
+  const kept = S.cues.filter((c) => !c.skip).sort((a, b) => a.t - b.t);
+  for (const c of S.cues) if (c.rhythm) { c.rhythm = false; c.note = (c.note || '').replace(/\s*⚠ [^⚠]*$/, ''); }
+  let n = 0;
+  kept.forEach((c, i) => {
+    if (i && c.t - kept[i - 1].t < limit) { c.rhythm = true; c.note = `${c.note ? c.note + ' ' : ''}⚠ ${(c.t - kept[i - 1].t).toFixed(2)} s after the last shot; "${act.name}" never fires faster than ${min.toFixed(2)} s. Probably an echo or a double detection.`; n++; }
+  });
+  paintCues();
+  toast(n ? `${n} cue${n === 1 ? '' : 's'} come faster than the reference. They are marked ⚠; drop them if they are not real shots.` : 'Every kept cue fits the reference rhythm.', n ? '' : 'ok');
+}
 function renumber() { S.cues.forEach((c, i) => { c.id = i + 1; }); }
 async function monoSamples() {
   const ctx = getCtx();
@@ -429,7 +651,7 @@ async function scanAudio() {
   box.replaceChildren(progressBar({ phase: 'decoding the sound', done: 0, total: 1, status: 'running' }));
   try {
     const { samples, sampleRate } = await monoSamples();
-    const w = new Worker('/workers/blaster.js');
+    const w = new Worker('/workers/blaster.js', { type: 'module' });
     const res = await new Promise((resolve, reject) => {
       w.onmessage = (e) => { if (e.data.progress != null) box.replaceChildren(progressBar({ phase: 'listening for blasters', done: Math.round(e.data.progress * 100), total: 100, status: 'running' })); else resolve(e.data); };
       w.onerror = (e) => reject(new Error(e.message));
@@ -491,7 +713,7 @@ function cuesCard() {
 function paintCues() {
   const box = document.getElementById('sb-cues'); if (!box) return;
   const top = box.querySelector('.sb-cuelist')?.scrollTop || 0;
-  renumber(); clear(box); saveSheet();
+  renumber(); clear(box); saveSheet(); paintCadence();
   if (!S.cues.length) { box.append(h('p.muted', 'No cues yet. Scan the sound, or add one by hand at the current frame.')); return; }
   box.append(cueRows());
   box.querySelector('.sb-cuelist').scrollTop = top;
@@ -507,6 +729,7 @@ function timingRow(c) {
     h('button.gbtn.sm', { onclick: () => apply(k, snap(T[k]) + f), title: 'One frame later' }, '▶'),
     h('button.gbtn.sm', { onclick: () => apply(k, S.videoEl?.currentTime ?? T[k]), title: 'Set to the frame showing now' }, '⌖'));
   return h('div.sb-timing',
+    dfl ? impactRow(c) : null,
     field('s', 'Start', 'When the bolt appears'),
     dfl ? field('m', 'Deflect', 'When it meets the blade and bounces off') : null,
     field('e', c.kind === 'hit' ? 'Impact' : 'End', c.kind === 'hit' ? 'When it lands (the spark)' : dfl ? 'When the ricochet is gone' : 'When it reaches B'),
@@ -515,13 +738,69 @@ function timingRow(c) {
       h('span.sb-len', `${Math.round((T.e - T.s) * fpsOf())} fr · ${(T.e - T.s).toFixed(3)} s`),
       h('button.gbtn.sm', { onclick: () => apply('move', snap(c.t) + f) }, '▶')));
 }
+/** The deflect's impact: exactly when and where it meets the blade, and how it comes off (the billiards numbers). */
+function impactRow(c) {
+  const im = impactOf(c), T = times(c);
+  const mark = (key, at, msg) => { S.aim = key + '0'; showAt(at); paintCues(); toast(msg); };
+  const facts = !im ? null : im.vin == null   // no blade yet, or only its first end clicked so far
+    ? h('span.muted', S.aim?.startsWith('blade') ? 'Now click the other end of the blade.' : 'Mark the blade on the impact frame to measure the bounce and let physics aim the ricochet.')
+    : h('span', { title: 'fh/s: frame heights per second. Angles are measured from the blade\'s normal (0° = square on). Bounce: how much of the speed across the blade comes back. Slide: how much of the speed along the blade it keeps.' },
+      `in ${im.vin.toFixed(2)} fh/s at ${im.angleIn}°`,
+      im.vout != null ? ` · out ${im.vout.toFixed(2)} fh/s at ${im.angleOut}°` : '',
+      im.bounce != null ? ` · bounce ${im.bounce.toFixed(2)}` : '', im.slide != null ? ` · slide ${im.slide.toFixed(2)}` : '',
+      ` · struck ${Math.round(im.at * 100)}% up the blade`, im.swing ? ` · blade moving ${im.blade.toFixed(2)} fh/s` : ' · swing not marked',
+      im.heading ? ` · heads ${im.heading}${c.phys && c.exit ? ` (gone ${c.exit})` : ''}` : '');
+  return h('div.sb-impact',
+    h('div.sb-impact-head',
+      h('button.sb-tl', { onclick: () => showAt(T.m), title: 'Show the impact frame' }, 'Impact'),
+      h('b', `${fmtT(T.m)} · frame ${Math.round(T.m * fpsOf())}`),
+      h('span.muted', `ricochet ${(T.e - T.m).toFixed(3)} s${c.phys ? ' · physics' : ''}`),
+      h('div.row.sb-aim',
+        h('button.gbtn.sm', { class: S.aim?.startsWith('blade') ? 'on' : '', title: 'On the impact frame, click the hilt end of the blade, then its tip', onclick: () => mark('blade', T.m, 'Impact frame: click the hilt end of the blade, then the tip.') }, c.blade ? '⟋ re-mark blade' : '⟋ mark blade'),
+        h('button.gbtn.sm', { class: S.aim?.startsWith('swing') ? 'on' : '', disabled: !c.blade, title: `${SWING_FR} frames after the impact, mark the blade again so its swing is known (a swinging blade throws the bolt)`, onclick: () => mark('swing', T.m + SWING_FR / fpsOf(), `${SWING_FR} frames after impact: click the hilt end, then the tip.`) }, c.swing ? '↻ re-mark swing' : '↻ mark swing'),
+        c.swing ? h('button.gbtn.sm', { title: 'Forget the swing (treat the blade as still)', onclick: () => { c.swing = null; if (c.phys) bounce(c); paintCues(); } }, '✕ swing') : null,
+        h('button.gbtn.sm', { class: c.phys ? 'on' : '', disabled: !c.blade, title: 'Aim C and time the ricochet from the physics (uses the cadence profile in use, if it has bounce measurements)', onclick: () => { if (bounce(c)) { showAt(T.m); paintCues(); } } }, '⟲ bounce'))),
+    facts ? h('div.sb-impact-facts', facts) : null,
+    c.blade ? depthPanel(c) : null);
+}
+/**
+ * The third dimension of a deflect. The picture cannot show depth, so it is set here: where the bolt comes from in
+ * depth, how the blade leans towards or away from the lens, which face of the blade it strikes, and whether the swing
+ * carries towards the camera. Each slider re-bounces live while physics is on.
+ */
+function depthPanel(c) {
+  const d3 = d3Of(c);
+  const live = () => { if (c.phys) bounce(c); const f = document.querySelector('.sb-cue.on .sb-impact-facts'); const im = impactOf(c); if (f && im?.vin != null) f.textContent = `in ${im.vin.toFixed(2)} fh/s at ${im.angleIn}°${im.vout != null ? ` · out ${im.vout.toFixed(2)} fh/s at ${im.angleOut}°` : ''}${im.heading ? ` · heads ${im.heading}${c.phys && c.exit ? ` (gone ${c.exit})` : ''}` : ''}`; };
+  const slider = (key, label, min, max, step, unit, tip, show = true) => {
+    if (!show) return null;
+    const out = h('span.sb-d3v', `${d3[key]}${unit}`);
+    return h('label.sb-d3', { title: tip }, h('span', label),
+      h('input', { type: 'range', min, max, step, value: d3[key],
+        oninput: (e) => { c.d3 = { ...d3Of(c), [key]: Number(e.target.value) }; out.textContent = `${c.d3[key]}${unit}`; c.edited = true; live(); },
+        onchange: () => { saveSheet(); paintCues(); } }), out);
+  };
+  const cam = h('span.sb-d3v', `${camZ().toFixed(1)} fh`);
+  return h('div.sb-depth',
+    h('div.sb-cad-label', '3D'),
+    slider('fromZ', 'comes from', -6, 2, 0.1, ' fh', 'Depth of A: negative = from far behind the subject, positive = from in front (between the subject and the camera)'),
+    slider('tilt', 'blade leans', -80, 80, 1, '°', 'How far the blade tip leans towards the camera (+) or away from it (−) at the impact'),
+    slider('face', 'struck face', -85, 85, 1, '°', 'Which side of the round blade the bolt meets: 0 = the side facing the shooter in the picture, + = the face towards the camera (throws it at the viewer), − = the face away (throws it behind the subject)'),
+    slider('swingZ', 'swing depth', -80, 80, 1, '°', 'How much of the swing carries towards the camera (+) or away (−). Needs the swing marked.', !!c.swing),
+    slider('viaZ', 'C depth', -6, 2, 0.1, ' fh', 'Depth of a hand-placed C (on a reference clip: how far the ricochet went towards or away from the camera)', !c.phys),
+    h('label.sb-d3', { title: 'How far the camera stands from the performer, in frame heights. Closer = stronger perspective: bolts swell faster as they come at the lens.' }, h('span', 'camera'),
+      h('input', { type: 'range', min: 0.8, max: 8, step: 0.1, value: camZ(), oninput: (e) => { S.cam = Number(e.target.value); cam.textContent = `${S.cam.toFixed(1)} fh`; for (const q of S.cues) if (q.phys && q.blade) bounce(q); live(); }, onchange: () => { saveSheet(); paintCues(); } }), cam),
+    h('div.row.sb-aim', { style: { marginTop: '0.2rem' } },
+      h('button.gbtn.sm', { class: S.aim === 'subject' ? 'on' : '', title: 'Click on the performer so bolts flying behind them are hidden by them in the render', onclick: () => { S.aim = 'subject'; paintCues(); toast('Click on the performer (body first; then head, arms if they show).'); } }, `◎ mark subject${S.subject?.length ? ` (${S.subject.length})` : ''}`),
+      S.subject?.length ? h('button.gbtn.sm', { title: 'Forget the subject points', onclick: () => { S.subject = []; saveSheet(); paintCues(); } }, '✕ subject') : null,
+      h('button.gbtn.sm', { title: 'Back to flat (2D) billiards', onclick: () => { c.d3 = { ...D3_DEFAULT }; if (c.phys) bounce(c); else c.via3 = null; paintCues(); } }, 'flat')));
+}
 function cueRows() {
   const looks = S.status?.looks || {};
   return (h('div.sb-cuelist', S.cues.map((c, i) => h('div.sb-cue', { class: `${i === S.sel ? 'on' : ''} ${c.skip ? 'skip' : ''}`, style: { '--dc': `rgb(${LOOK_RGB[c.look] || LOOK_RGB.red})` }, onclick: (e) => { if (e.target.closest('select, input, button')) return; select(i); } },
     h('button.sb-keep', { class: c.skip ? '' : 'on', title: 'Keep / drop', onclick: () => { c.skip = !c.skip; paintCues(); } }, c.skip ? '○' : '●'),
     h('b.sb-num', String(c.id)),
     h('button.sb-t', { onclick: () => select(i, true), title: 'Jump the video here' }, fmtT(c.t)),
-    h('span.sb-score', { title: c.traits ? `attack ${c.traits.attack} · bright ${c.traits.brightness} · sweep ${c.traits.sweep}` : '' }, c.src === 'hand' ? 'hand' : c.src === 'flash' ? 'flash' : `${Math.round(c.score * 100)}%${c.flash ? ' ✦' : ''}`),
+    h('span.sb-score', { title: c.traits ? `attack ${c.traits.attack} · bright ${c.traits.brightness} · sweep ${c.traits.sweep}` : '' }, `${c.rhythm ? '⚠ ' : ''}${c.src === 'hand' ? 'hand' : c.src === 'flash' ? 'flash' : `${Math.round(c.score * 100)}%${c.flash ? ' ✦' : ''}`}`),
     h('select.gsel', { value: c.kind, onchange: (e) => { c.kind = e.target.value; if (c.kind === 'deflect' && !c.via) c.via = [c.from && c.from[0] < 0.5 ? 1 : 0, 0.05]; paintCues(); } }, Object.entries(KINDS).map(([k, l]) => h('option', { value: k, selected: k === c.kind }, l))),
     h('select.gsel', { onchange: (e) => { c.look = e.target.value; paintCues(); } }, Object.entries(looks).map(([k, l]) => h('option', { value: k, selected: k === c.look }, l.label))),
     h('span.sb-dur', { title: 'Start to end' }, `${(times(c).e - c.t).toFixed(2)} s`),
@@ -570,7 +849,7 @@ async function plan(notes) {
     const frames = [];
     for (const c of kept) { frames.push({ id: c.id, t: c.t + (c.dur || 0.28) * 0.4, jpeg: await frameAt(c.t + (c.dur || 0.28) * 0.4) }); box.replaceChildren(progressBar({ phase: 'grabbing a frame per cue', done: frames.length, total: kept.length, status: 'running' })); }
     box.replaceChildren(progressBar({ phase: 'Claude is looking', done: 0, total: 0, status: 'running' }));
-    S.plan = await api.post('/api/saber/claude', { mode: 'plan', frames, cues: kept.map((c) => ({ id: c.id, t: c.t, dur: c.dur, score: c.score, kind: c.kind, look: c.look, from: c.from, to: c.to })), comp: S.comp, notes });
+    S.plan = await api.post('/api/saber/claude', { mode: 'plan', frames, cues: kept.map((c) => ({ id: c.id, t: c.t, dur: c.dur, score: c.score, kind: c.kind, look: c.look, from: c.from, to: c.to })), comp: S.comp, notes, cadence: activeCadence() ? `"${activeCadence().name}": ${cadenceText(activeCadence().stats)}` : '' });
     box.replaceChildren(planView(S.plan));
     document.querySelectorAll('#sb-body .btn').forEach((b) => { if (b.textContent === 'Apply the plan') b.disabled = false; });
     toast('Claude has a plan. Read it, then apply it.', 'ok');
@@ -584,7 +863,8 @@ function applyPlan() {
   if (!S.plan) return;
   for (const d of S.plan.cues || []) {
     const c = S.cues.find((x) => x.id === d.id); if (!c) continue;
-    c.skip = !d.keep; c.kind = d.kind; c.look = d.look; c.from = d.from; c.to = d.to; c.via = d.via; c.dur = d.dur || c.dur; c.note = d.note;
+    c.skip = !d.keep; c.kind = d.kind; c.look = d.look; c.from = d.from; c.to = d.to; c.via = d.via; if (!c.timed) c.dur = d.dur || c.dur; c.note = d.note;   // hand-timed cues keep their timing
+    if (c.kind === 'deflect' && c.blade && !c.viaHand) bounce(c);                           // a marked blade decides the ricochet
   }
   paintCues(); toast('Plan applied. Scrub through and check the aim.', 'ok');
 }
@@ -608,6 +888,7 @@ function buildCard() {
       button('Build the project', { shape: 'blob', kind: 'primary', onclick: build, disabled: !S.video || !S.status?.effectcraft }),
       fmt, button('Render', { shape: 'shard', kind: 'ghost', size: 'sm', onclick: () => renderMovie(fmt.value), disabled: !S.project }),
       button('Open in EffectCraft', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: openApp, disabled: !S.project })),
+    S.autoRun ? h('div.callout.info', { style: { marginTop: '0.7rem' } }, 'These shots came from Auto. ', button('Send back to Auto', { shape: 'blob', kind: 'primary', size: 'sm', onclick: sendBackToAuto }), h('span.muted', ' rebuilds with your changes and renders the final with the Auto outputs.')) : null,
     h('div#sb-jobs', { style: { marginTop: '0.8rem' } }),
   );
 }
@@ -615,7 +896,7 @@ async function build() {
   const kept = S.cues.filter((c) => !c.skip && c.from && c.to);
   if (!kept.length) { toast('Nothing to build: every cue is dropped or un-aimed', 'bad'); return; }
   try {
-    const r = await api.post('/api/saber/build', { videoId: S.video.id, name: S.name, comp: { ...S.comp, crop: S.crop }, cues: S.cues.map((c) => ({ ...c, traits: undefined })) });
+    const r = await api.post('/api/saber/build', { videoId: S.video.id, name: S.name, comp: { ...S.comp, crop: S.crop }, subject: S.subject || [], cues: S.cues.map((c) => ({ ...c, traits: undefined, legs: legsOf(c) || undefined })) });
     S.project = r.project; follow(r.job); toast('Building…');
   } catch (e) { toast(e.message, 'bad'); }
 }
@@ -655,6 +936,171 @@ function projectsTab() {
         button('Render', { shape: 'leaf', kind: 'primary', size: 'sm', onclick: async () => { S.project = p.file; S.tab = 'edit'; render(); renderMovie('h264'); } }),
         button('✕', { shape: 'leaf', kind: 'danger', size: 'sm', onclick: async () => { if (!confirm(`Delete ${p.name} and its renders?`)) return; await api.del(`/api/saber/projects/${encodeURIComponent(p.name)}`); await refresh(); render(); } }),
       )))) : h('p.muted', 'No projects yet. Build one on the Edit tab.'));
+}
+
+// ---------------------------------------------------------------------------------------------------- auto
+// Auto mode: videos go in (a watched folder, or uploaded here), the server finds the shots, has Claude review them,
+// bounces the bolts, builds and renders. Every choice is a setting on this tab; runs are listed with their drafts.
+const AUTO_REVIEW = { draft: ['Draft, then I approve', 'Always stops at a half-size draft for you to approve or change.'], unsure: ['Auto unless unsure', 'Finishes on its own; stops for you only when a shot is uncertain.'], auto: ['Fully automatic', 'Straight to the finished video.'] };
+const AUTO_SHOTS = { mix: ['Mix of both', 'Heard shots, plus blocks the blades make where nothing was heard.'], motion: ['Blade motion', 'Every swing that stops dead or snaps back is a block.'], sound: ['Sounds in the clip', 'Blaster sounds (or claps) recorded with the video time the shots.'] };
+const AUTO_OUT = { mp4: ['MP4 next to the original', '"<name> saber.mp4" in the video\'s own folder'], vertical: ['9:16 vertical cut', 'for TikTok, Reels, Shorts (skipped when the video is already vertical)'], sound: ['Blaster sounds mixed in', 'a pew for each shot, a strike and ricochet for each deflect; your own WAVs in the sounds folder win'], project: ['Keep the EffectCraft project', 'to fine-tune any shot later'] };
+const AUTO_STATUS = { queued: 'waiting', analysing: 'reading', planning: 'Claude', building: 'building', drafting: 'draft', review: 'your turn', rendering: 'rendering', finishing: 'finishing', done: 'done', failed: 'failed' };
+
+function autoTab() {
+  const wrap = h('div.sb-auto');
+  const runsBox = h('div#sb-auto-runs.stack', h('p.muted', 'Loading…'));
+  const left = h('div.stack#sb-auto-left', h('p.muted', 'Loading…'));
+  wrap.append(h('div.sb-grid', left, h('div.stack', h('div.card', h('div.card-head', h('h3', 'Runs'), h('span.muted', 'newest first')), runsBox))));
+  loadAuto(true);
+  return wrap;
+}
+async function loadAuto(full) {
+  if (!S || S.tab !== 'auto') return;
+  try { S.auto = await api.get('/api/saber/auto'); } catch (e) { toast(e.message, 'bad'); return; }
+  if (full) { const left = document.getElementById('sb-auto-left'); if (left) left.replaceChildren(autoInCard(), autoSettingsCard()); }
+  paintRuns();
+  clearTimeout(S.autoTimer);
+  const active = (S.auto.runs || []).some((r) => !['review', 'done', 'failed'].includes(r.status));
+  S.autoTimer = setTimeout(() => loadAuto(false), active ? 2000 : 8000);
+}
+async function autoSet(patch) {
+  try { const r = await api.post('/api/saber/auto/settings', patch); S.auto.settings = r.settings; } catch (e) { toast(e.message, 'bad'); }
+}
+function autoInCard() {
+  const st = S.auto.settings;
+  const zone = h('div.dropzone', 'Drop a saber video here (or click) and Auto takes it from there');
+  const pick = h('input', { type: 'file', accept: 'video/*', hidden: true, onchange: (e) => e.target.files[0] && autoUpload(e.target.files[0]) });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); for (const f of e.dataTransfer.files) autoUpload(f); });
+  zone.addEventListener('click', () => pick.click());
+  const sel = h('select.gsel', { style: { flex: '1', minWidth: 0 } }, S.videos.map((v) => h('option', { value: v.file, selected: S.video?.id === v.id }, v.title)));
+  const inbox = h('input.input', { value: st.inbox, style: { flex: '1', minWidth: 0 }, onchange: (e) => autoSet({ inbox: e.target.value }) });
+  return h('div.card', h('div.card-head', h('h3', h('span.step', 'A'), 'Videos in')),
+    h('label.toggle', h('input', { type: 'checkbox', checked: st.watch, onchange: (e) => autoSet({ watch: e.target.checked }).then(() => toast(e.target.checked ? 'Watching the folder: new videos dropped there are picked up on their own.' : 'Stopped watching the folder.', 'ok')) }), 'Watch a folder'),
+    h('div.row', { style: { margin: '0.4rem 0 0.8rem' } }, inbox),
+    h('p.muted.sb-auto-hint', 'Anything new that lands there (from your phone sync, a download, a copy) is processed once it has finished copying. Videos already in the folder when you switch this on are left alone.'),
+    h('label.toggle', { style: { marginTop: '0.4rem' } }, h('input', { type: 'checkbox', checked: st.upload, onchange: (e) => autoSet({ upload: e.target.checked }).then(() => loadAuto(true)) }), 'Upload box on this tab'),
+    st.upload ? h('div', { style: { marginTop: '0.6rem' } }, zone, pick) : null,
+    S.videos.length ? h('div.row', { style: { marginTop: '0.8rem' } }, sel, button('Run Auto on it', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: () => autoRun(sel.value, 'list') })) : null);
+}
+async function autoUpload(file) {
+  toast(`Copying ${file.name}…`);
+  try {
+    const r = await new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('PUT', `/api/saber/upload/${encodeURIComponent(file.name)}`); x.onload = () => { try { const b = JSON.parse(x.responseText); x.status < 300 ? resolve(b) : reject(new Error(b.error)); } catch (e) { reject(e); } }; x.onerror = () => reject(new Error('upload failed')); x.send(file); });
+    S.videos = await api.get('/api/saber/videos');
+    await autoRun(r.file, 'upload');
+  } catch (e) { toast(e.message, 'bad'); }
+}
+async function autoRun(file, source) {
+  try { await api.post('/api/saber/auto/run', { file, source }); toast('Auto is on it.', 'ok'); loadAuto(false); } catch (e) { toast(e.message, 'bad'); }
+}
+function autoChoice(name, table, value, onpick) {
+  return h('div.sb-auto-choice', Object.entries(table).map(([k, [label, help]]) => h('label', { class: k === value ? 'on' : '' },
+    h('input', { type: 'radio', name, value: k, checked: k === value, onchange: () => { onpick(k); document.querySelectorAll(`input[name=${name}]`).forEach((i) => i.closest('label').classList.toggle('on', i.checked)); } }),
+    h('span', h('b', label), h('small', help)))));
+}
+function autoSettingsCard() {
+  const st = S.auto.settings;
+  const out = h('div.sb-auto-choice', Object.entries(AUTO_OUT).map(([k, [label, help]]) => h('label', { class: st.outputs[k] ? 'on' : '' },
+    h('input', { type: 'checkbox', checked: st.outputs[k], onchange: (e) => { e.target.closest('label').classList.toggle('on', e.target.checked); autoSet({ outputs: { [k]: e.target.checked } }); } }),
+    h('span', h('b', label), h('small', help)))));
+  const slider = (label, key, min, max, step, fmt) => { const v = h('span.sb-d3v', fmt(st[key])); return h('label.sb-d3', h('span', label), h('input', { type: 'range', min, max, step, value: st[key], oninput: (e) => { v.textContent = fmt(Number(e.target.value)); }, onchange: (e) => autoSet({ [key]: Number(e.target.value) }) }), v); };
+  return h('div.card', h('div.card-head', h('h3', h('span.step', 'B'), 'How Auto works')),
+    h('div.sb-cad-label', 'Before the final render'), autoChoice('sb-review', AUTO_REVIEW, st.review, (k) => autoSet({ review: k })),
+    h('div.sb-cad-label', { style: { marginTop: '0.9rem' } }, 'Where the shots come from'), autoChoice('sb-shots', AUTO_SHOTS, st.shots, (k) => autoSet({ shots: k })),
+    h('div.sb-cad-label', { style: { marginTop: '0.9rem' } }, 'What comes out'), out,
+    h('div.sb-cad-label', { style: { marginTop: '0.9rem' } }, 'Feel'),
+    h('div.sb-auto-feel',
+      h('label.sb-d3', h('span', 'cadence'), h('select.gsel', { onchange: (e) => autoSet({ cadence: e.target.value }) }, h('option', { value: '' }, 'none (defaults)'), (S.cadences || []).map((p) => h('option', { value: p.name, selected: p.name === st.cadence }, p.name))), h('span')),
+      h('label.sb-d3', h('span', 'colour'), h('select.gsel', { onchange: (e) => autoSet({ look: e.target.value }) }, h('option', { value: 'auto', selected: st.look === 'auto' }, 'Claude picks'), Object.entries(S.status?.looks || {}).map(([k, l]) => h('option', { value: k, selected: k === st.look }, l.label))), h('span')),
+      slider('uncertain below', 'sure', 0, 1, 0.05, (x) => `${Math.round(x * 100)}%`),
+      slider('sensitivity', 'sensitivity', 0.3, 1.5, 0.05, (x) => x.toFixed(2)),
+      h('label.toggle', h('input', { type: 'checkbox', checked: st.depth, onchange: (e) => autoSet({ depth: e.target.checked }) }), '3D ricochets (at the camera, behind you)'),
+      h('label.toggle', h('input', { type: 'checkbox', checked: st.claude, onchange: (e) => autoSet({ claude: e.target.checked }) }), `Claude reviews the shots${S.auto.claude ? '' : ' (not set up: see Connect)'}`)));
+}
+function paintRuns() {
+  const box = document.getElementById('sb-auto-runs'); if (!box) return;
+  const runs = S.auto?.runs || [];
+  if (!runs.length) { box.replaceChildren(h('p.muted', 'Nothing yet. Drop a video in, or turn on the watched folder.')); S.runEls = new Map(); return; }
+  // a run whose state has not changed keeps its element, so a draft that is playing is not interrupted
+  const prev = S.runEls || new Map(), next = new Map();
+  for (const r of runs) {
+    const sig = JSON.stringify(r) + (S.autoOpen === r.id ? ':open' : '');
+    const old = prev.get(r.id);
+    next.set(r.id, old && old.sig === sig ? old : { sig, el: runCard(r) });
+  }
+  S.runEls = next;
+  box.replaceChildren(...runs.map((r) => next.get(r.id).el));
+}
+function runCard(r) {
+  const open = S.autoOpen === r.id;
+  const kind = r.status === 'done' ? 'ok' : r.status === 'failed' ? 'bad' : r.status === 'review' ? 'warn' : '';
+  const busy = !['review', 'done', 'failed'].includes(r.status);
+  const fileUrl = (f) => `/api/saber/file?path=${encodeURIComponent(f)}`;
+  const render = r.outputs?.find((o) => o.kind === 'render');
+  return h('div.sb-run', { class: open ? 'open' : '' },
+    h('div.sb-run-head', { onclick: () => { S.autoOpen = open ? null : r.id; paintRuns(); } },
+      h('b', r.name.replace(/ auto$/, '')), h('span', { class: `chip ${kind}` }, AUTO_STATUS[r.status] || r.status),
+      r.shots != null ? h('span.muted', `${r.shots} shot${r.shots === 1 ? '' : 's'}${r.unsure ? ` · ${r.unsure} unsure` : ''}`) : null,
+      h('span.muted.sb-run-when', `${r.source === 'inbox' ? 'from the folder · ' : ''}${timeAgo(r.created)}`)),
+    busy ? progressBar({ phase: r.progress?.phase || r.stage, done: r.progress?.done || 0, total: r.progress?.total || 0, detail: r.progress?.detail || '', status: 'running' }) : null,
+    r.why ? h('p.sb-run-why', r.why) : null,
+    r.error ? h('p.bad', r.error) : null,
+    r.status === 'review' && r.draft ? h('video.sb-preview', { src: fileUrl(r.draft), controls: true, preload: 'metadata' }) : null,
+    r.status === 'done' && render ? h('video.sb-preview', { src: fileUrl(render.file), controls: true, preload: 'metadata' }) : null,
+    r.status === 'done' && r.outputs ? h('ul.sb-run-out', r.outputs.map((o) => h('li', h('span.chip', { render: 'render', mp4: 'MP4', vertical: '9:16', project: 'project' }[o.kind]), h('span.mono', o.file)))) : null,
+    h('div.row.sb-run-acts',
+      r.status === 'review' && r.shots ? button('Approve and render', { shape: 'blob', kind: 'primary', size: 'sm', onclick: () => autoAct(r, 'approve') }) : null,
+      r.status === 'review' || r.status === 'done' ? button('Open in the editor', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: () => autoToEditor(r.id) }) : null,
+      r.status === 'review' || r.status === 'failed' ? button('Rebuild', { shape: 'leaf', kind: 'ghost', size: 'sm', title: 'Build and draft again from the same shots (no new analysis, no new Claude call)', onclick: () => autoAct(r, 'rebuild') }) : null,
+      r.status !== 'review' && !busy ? button('Run again', { shape: 'leaf', kind: 'ghost', size: 'sm', title: 'From scratch, with the current settings', onclick: () => autoAct(r, 'retry') }) : null,
+      !busy || r.status === 'queued' ? button('✕', { shape: 'leaf', kind: 'danger', size: 'sm', title: 'Discard this run and what it made in the work folder (copies next to the original stay)', onclick: () => autoAct(r, 'discard') }) : null),
+    open ? h('div.sb-run-detail', { 'data-run': r.id }, h('p.muted', 'Loading…')) : null,
+    open ? (loadRunDetail(r.id), null) : null);
+}
+async function loadRunDetail(id) {
+  try {
+    const r = await api.get(`/api/saber/auto/${id}`);
+    const box = document.querySelector(`.sb-run-detail[data-run="${id}"]`); if (!box) return;
+    const unsure = new Set(r.unsure || []);
+    box.replaceChildren(
+      r.summary ? h('p', r.summary) : null,
+      r.cues?.length ? h('ul.sb-run-cues', r.cues.map((c) => h('li', { class: c.skip ? 'skip' : unsure.has(c.id) ? 'unsure' : '' },
+        h('span.mono', `#${c.id} ${c.t.toFixed(2)} s`), h('span', c.skip ? 'dropped' : c.kind), h('span.mono', `${Math.round((c.confidence ?? 0) * 100)}%`),
+        h('span', `${unsure.has(c.id) ? '⚠ ' : ''}${c.note || ''}${c.exit && !c.skip && c.via3 ? ` (${c.via3[2] > 0.05 ? 'comes at the camera' : c.via3[2] < -0.05 ? 'goes behind you' : 'across'})` : ''}`)))) : null,
+      h('details', h('summary', 'log'), h('pre.sb-run-log', (r.log || []).map((l) => `${new Date(l.t).toLocaleTimeString()}  ${l.msg}`).join('\n'))));
+  } catch (e) { toast(e.message, 'bad'); }
+}
+async function autoAct(r, what) {
+  try {
+    if (what === 'approve') await api.post(`/api/saber/auto/${r.id}/approve`, {});
+    if (what === 'rebuild') await api.post(`/api/saber/auto/${r.id}/retry`, { keepPlan: true });
+    if (what === 'retry') await api.post(`/api/saber/auto/${r.id}/retry`, {});
+    if (what === 'discard') { if (!confirm(`Discard the run for ${r.name.replace(/ auto$/, '')}? Its draft, render and project in the work folder go; the original video and any copies next to it stay.`)) return; await api.del(`/api/saber/auto/${r.id}`); }
+    loadAuto(false);
+  } catch (e) { toast(e.message, 'bad'); }
+}
+/** Loads an Auto run's shots into the editor, to change them by hand and send them back. */
+async function autoToEditor(id) {
+  try {
+    const r = await api.get(`/api/saber/auto/${id}`);
+    let v = S.videos.find((x) => x.file === r.video);
+    if (!v) { const a = await api.post('/api/saber/videos', { file: r.video }); S.videos = a.videos; v = S.videos.find((x) => x.id === a.id); }
+    if (!v) { toast('That video is gone', 'bad'); return; }
+    S.tab = 'edit'; pickVideo(v);
+    S.cues = (r.cues || []).map((c) => ({ ...c })); S.subject = r.subject || []; S.cam = r.cam || CAM_DEFAULT; S.name = r.name; S.project = r.project; S.autoRun = r.id;
+    if (r.crop) { S.crop = r.crop; S.crops.set(v.id, r.crop); }
+    S.sel = S.cues.length ? 0 : -1;
+    render();
+    toast('The Auto shots are loaded. Change what you like, then press "Send back to Auto" under Build.', 'ok');
+  } catch (e) { toast(e.message, 'bad'); }
+}
+async function sendBackToAuto() {
+  try {
+    await api.post(`/api/saber/auto/${S.autoRun}/approve`, { cues: S.cues.map((c) => ({ ...c, traits: undefined, legs: undefined })), subject: S.subject || [], cam: S.cam, crop: S.crop });
+    saveSheet(); S.tab = 'auto'; S.autoOpen = S.autoRun; render(); toast('Sent back: Auto rebuilds with your shots and renders the final.', 'ok');
+  } catch (e) { toast(e.message, 'bad'); }
 }
 
 // ---------------------------------------------------------------------------------------------------- connect
@@ -706,6 +1152,10 @@ function howTab() {
       h('li', h('b', 'Scanning the sound. '), 'The video\'s audio is decoded in the browser and handed to a worker. It runs a short-time FFT (1024 samples, hop 256), builds an onset curve from the spectral flux between 2 and 8 kHz, and picks peaks over a moving threshold. Each peak is scored on three traits of a blaster shot: a sharp attack (loud against the moment before), brightness (most energy in the 2–8 kHz band) and a falling pitch over the next ~130 ms (the spectral centroid dropping). Sensitivity scales the threshold.'),
       h('li', h('b', 'Scanning the picture. '), 'A hidden copy of the video is stepped ten times a second and shrunk to 64×36. A jump in mean brightness against the two frames before is a flash. A flash within 150 ms of a heard shot confirms it; otherwise it becomes its own cue.'),
       h('li', h('b', 'Aiming. '), 'Every cue has a start (A), a landing (B) and, for a deflect, a bounce (C), as fractions of the frame. The overlay draws the bolt as the video plays so you can check timing and aim before anything is rendered.'),
+      h('li', h('b', 'Cadence. '), 'A reference clip\'s kept cues are measured: the gaps between shots (split into volleys wherever two shots are more than 0.8 s apart), volley sizes, the pause between volleys, and, from the cues you timed by hand, flight and ricochet times (medians and quartiles). The numbers are saved as a profile in the work folder\'s cadence/ folder; the footage is not. The profile in use sets the timing of new cues, can retime every cue you have not timed yourself, flags cues closer together than 60 % of the reference\'s fastest pair, and is described to Claude alongside the frames.'),
+      h('li', h('b', 'Deflect physics. '), 'Each deflect notes exactly when it meets the blade (the impact time and frame). Mark the blade on that frame (hilt, then tip) and, if it is swinging, again two frames later. The bounce then works like billiards off a moving cushion: in the blade\'s frame of reference the bolt\'s speed across the blade is reversed and scaled by a bounce factor, its speed along the blade is scaled by a slide factor, and the blade\'s own speed at the struck point is added back. So a faster bolt leaves faster, a glancing hit leaves glancing, and a swing throws the bolt the way the blade moves. The ricochet flies until it leaves the picture, and its duration follows from its speed. On reference clips, where you place C by hand to match the film, the same numbers are measured instead and saved in the cadence profile; its median bounce and slide then drive the physics on your own edits.'),
+      h('li', h('b', 'Auto. '), 'The Auto tab does the whole edit on its own. Videos come in through a watched folder (anything new that lands there, once it has finished copying) or the upload box. Each one is read without a browser: blaster sounds in the soundtrack are heard, and the blades are followed frame by frame (the brightest, thinnest moving things in the shot); every moment a swing stops dead or snaps back is a block, which is where a bolt meets the blade. A heard shot followed by a block becomes a deflect off that block. Claude then looks at a frame per shot, drops the false ones (ignition, spins, walking about), aims and colours the rest and finds your torso for the cut-out. Each deflect bounces off the blade where the tracker saw it, two frames of swing included, and with 3D on some come at the camera and some go behind you, in the proportions of the cadence profile you pick. Then it builds, renders a half-size draft with sound, and (depending on the review setting) waits for you, goes straight on, or waits only when a shot is uncertain. Open in the editor loads the shots for hand changes; Send back to Auto finishes with them. The final render gets the blaster sounds, a copy next to the original, a 9:16 cut and the project, each as you choose.'),
+      h('li', h('b', 'Depth (3D). '), 'Bolts fly in a 3D world, not just across the picture. Under Depth on a deflect: where the bolt comes from (behind the subject or from the lens side), how far the blade leans towards or away from the camera, which face of the blade it strikes, and how much the swing moves towards the camera. A hit on the near face or a blade leaning at the lens sends the ricochet out through the fourth wall: it swells and leaves past the camera. A hit on the far face sends it away behind the performer: it shrinks into the distance. To have it pass behind them, click ◎ mark subject and click on the performer (body, not the blade); the build cuts them out of a second copy of the footage with Object Matte and lays that over the part of the bolt that is behind them. Classic segmentation can miss arms and hair; with MobileSAM installed in EffectCraft the build uses it for a cleaner cut-out. Camera sets how strong the perspective is (nearer = stronger).'),
       h('li', h('b', 'Claude. '), 'One JPEG frame per cue (512 px wide) and the sheet go to the Claude API with a JSON schema for the answer, so the reply is a plan, not prose: keep or drop, kind, colour, A/B/C, flight time and a note per cue. Apply it, then correct anything by hand.'),
       h('li', h('b', 'Building. '), 'The sheet becomes a list of EffectCraft engine commands: comp.new at the video\'s size, file.import of the footage, then per bolt a black solid in Add blend, trimmed to the cue\'s window, with the Beam effect (start/end points, thickness, inside and outside colours, and a keyframed Time from 0 to 100 %) and Glow (alpha-based, Add, tinted). Hits and deflects add a shape-layer spark that flashes and grows for 160 ms. The commands run through effectcraft-cli in one go and the project is saved as .ecproj, then one frame is rendered as a preview.'),
       h('li', h('b', 'Rendering and beyond. '), 'Render here (H.264, ProRes, WebM, HEVC) with progress, or open the project in EffectCraft with the control channel on and keep editing by hand, or hand it to Claude Code through EffectCraft\'s MCP server (Connect tab).'),

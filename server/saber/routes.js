@@ -10,6 +10,7 @@ import { json, readJson, saveBody, streamFile, MEDIA_MIME } from '../http.js';
 import { scanMedia, VIDEO_EXTS, idOf } from '../library.js';
 import * as ec from './effectcraft.js';
 import * as claude from './claude.js';
+import { autoRoutes, initAuto } from './auto.js';
 
 /** True when `ant auth login` has left a credentials profile on this machine (the SDK picks it up by itself). */
 function antLoggedIn() {
@@ -89,6 +90,19 @@ function underWork(file) {
   const abs = path.resolve(file);
   const work = path.resolve(cfg.saber.workDir);
   return abs.startsWith(work + path.sep) || abs === work;
+}
+
+const cadenceDir = () => path.join(loadConfig().saber.workDir, 'cadence');
+async function cadenceList() {
+  const dir = cadenceDir();
+  let names = [];
+  try { names = await fsp.readdir(dir); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    if (!n.toLowerCase().endsWith('.json')) continue;
+    try { const p = JSON.parse(await fsp.readFile(path.join(dir, n), 'utf8')); if (p && p.stats) out.push(p); } catch { /* skip a broken file */ }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 async function projectList() {
@@ -201,8 +215,16 @@ export const routes = [
     // crop: the part of the frame that is picture (not burned-in black bars), as [x0, y0, x1, y1] fractions
     const crop = Array.isArray(comp.crop) && comp.crop.length === 4 && comp.crop.every((n) => Number.isFinite(n)) ? comp.crop.map((n) => Math.min(1, Math.max(0, n))) : [0, 0, 1, 1];
     const spec = { name, video, width: Math.round(comp.width), height: Math.round(comp.height), fps: comp.fps || 30, duration: comp.duration, crop, cues: body.cues || [] };
+    // subject: points on the performer (picture fractions + the time marked), used to cut them out over bolts that pass behind them
+    spec.subject = (Array.isArray(body.subject) ? body.subject : []).filter((q) => Array.isArray(q?.p) && q.p.length === 2 && q.p.every(Number.isFinite)).slice(0, 4);
     remember(video);
     const job = startJob('saber-build', name, async (j) => {
+      if (spec.subject.length && spec.cues.some((c) => !c.skip && Array.isArray(c.legs))) {
+        // Segment Anything (MobileSAM) cuts a person out far more cleanly than the built-in graph cut; use it when it is there
+        const models = await ec.rotoModels().catch(() => []);
+        if (models.some((m) => m.id === 'mobilesam' && m.installed)) spec.segModel = 'mobilesam';
+        j.log(`subject cut-out: ${spec.subject.length} point(s), ${spec.segModel ? 'MobileSAM' : 'Classic (graph cut); install MobileSAM for a cleaner cut-out'}`);
+      }
       const built = await ec.buildProject(j, spec, outFile);
       await fsp.writeFile(outFile.replace(/\.ecproj$/i, '.cues.json'), JSON.stringify({ video, comp: spec, cues: spec.cues }, null, 2));
       const first = (spec.cues.find((c) => !c.skip) || { t: 0.5, dur: 0.3 });
@@ -261,6 +283,27 @@ export const routes = [
     const body = await readJson(req, 96 * 1024 * 1024);
     const comp = body.comp || { width: 1920, height: 1080, duration: 0 };
     if (body.mode === 'ask') json(res, 200, await claude.ask({ question: String(body.question || ''), frames: body.frames || [], cues: body.cues || [], comp }));
-    else json(res, 200, await claude.planCues({ frames: body.frames || [], cues: body.cues || [], comp, notes: body.notes || '' }));
+    else json(res, 200, await claude.planCues({ frames: body.frames || [], cues: body.cues || [], comp, notes: body.notes || '', cadence: typeof body.cadence === 'string' ? body.cadence.slice(0, 2000) : '' }));
   }],
+
+  // ---- cadence profiles: timing measured from reference clips, kept as small JSON files (numbers only, no footage)
+  ['GET', /^\/api\/saber\/cadence$/, async (req, res) => json(res, 200, await cadenceList())],
+  ['POST', /^\/api\/saber\/cadence$/, async (req, res) => {
+    const body = await readJson(req, 256 * 1024);
+    const name = safeName(body.name || '').trim();
+    if (!name || !body.stats || typeof body.stats !== 'object') { json(res, 400, { error: 'a profile needs a name and its measurements' }); return; }
+    const dir = cadenceDir();
+    await fsp.mkdir(dir, { recursive: true });
+    const profile = { name, source: String(body.source || ''), measured: new Date().toISOString(), stats: body.stats };
+    await fsp.writeFile(path.join(dir, name + '.json'), JSON.stringify(profile, null, 2));
+    json(res, 200, { ok: true, profiles: await cadenceList() });
+  }],
+  ['DELETE', /^\/api\/saber\/cadence\/([^/]+)$/, async (req, res, [name]) => {
+    await fsp.unlink(path.join(cadenceDir(), safeName(decodeURIComponent(name)) + '.json')).catch(() => {});
+    json(res, 200, { ok: true, profiles: await cadenceList() });
+  }],
+  // ---- Auto mode (see auto.js)
+  ...autoRoutes,
 ];
+
+initAuto({ remember });

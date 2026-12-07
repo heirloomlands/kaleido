@@ -105,7 +105,10 @@ export function buildCommands(spec) {
     const thick = r2((cue.thickness || 12) * k), len = Math.min(100, r2((cue.length || 14) / Math.max(0.05, u1 - u0)));
     add('layer.newSolid', { name, color: '#000000', width: W, height: H });
     add('layer.setBlendMode', { layers: ['#1'], mode: 'Add' });
-    add('layer.timing', { layers: ['#1'], in: r2(Math.max(0, t0 - 0.02)), out: r2(Math.min(spec.duration, t1 + 0.06)) });
+    // The layer lives exactly while the bolt flies: from the first frame at or after its start to its end. (Any
+    // pre- or post-roll shows the Beam parked at its start or end point, a frozen stub, for a frame or two.)
+    const fr = spec.fps || 30;
+    add('layer.timing', { layers: ['#1'], in: r2(Math.max(0, Math.ceil(t0 * fr - 1e-6) / fr)), out: r2(Math.min(spec.duration, t1)) });
     add('effect.apply', { effect: 'ec.generate.beam', layers: ['#1'] });
     const set = (p, value) => add('prop.set', { layer: '#1', path: `effects/#1/${p}`, value });
     set('compositeOnOriginal', false); set('perspective3d', false);

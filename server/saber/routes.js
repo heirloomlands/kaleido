@@ -11,6 +11,7 @@ import { scanMedia, VIDEO_EXTS, idOf } from '../library.js';
 import * as ec from './effectcraft.js';
 import * as claude from './claude.js';
 import { autoRoutes, initAuto } from './auto.js';
+import { probe as probeVideo } from './analyse.js';
 
 /** True when `ant auth login` has left a credentials profile on this machine (the SDK picks it up by itself). */
 function antLoggedIn() {
@@ -172,6 +173,13 @@ export const routes = [
     const v = videoById(id);
     if (!v) { json(res, 404, { error: 'unknown video' }); return; }
     streamFile(req, res, v.file, MEDIA_MIME[v.ext]);
+  }],
+  // The video's real frame rate and size (ffprobe), so the editor counts frames exactly from the moment it opens.
+  ['GET', /^\/api\/saber\/probe\/([a-f0-9]{12})$/, async (req, res, [id]) => {
+    const v = videoById(id);
+    if (!v) { json(res, 404, { error: 'unknown video' }); return; }
+    try { const i = await probeVideo(v.file); json(res, 200, { fps: i.fps, width: i.width, height: i.height, duration: i.duration, frames: Math.round(i.duration * i.fps) }); }
+    catch (e) { json(res, 500, { error: e.message }); }
   }],
   ['PUT', /^\/api\/saber\/upload\/([^/]+)$/, async (req, res, [name]) => {
     const cfg = loadConfig();

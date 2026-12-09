@@ -20,8 +20,12 @@ For every cue decide:
 - dur: flight time in seconds (0.18 for a short fast bolt across a close frame, up to 0.45 for a long crossing).
 - note: one short sentence for the editor.
 - body: a point in the middle of the performer's torso in that frame (used to cut them out so bolts can pass behind them).
-- A cue marked "blade": true was found from the blade's own motion (a swing that stops dead or snaps back): its "to" is already on the
-  blade where the bolt meets it, so keep it a deflect and keep that "to" unless the frame clearly shows no lit saber there.
+- A cue marked "blade": true was found from the blade's own motion, and its frame is the moment of impact. "trigger" says what the blade
+  did: "ignite" (the saber just lit up: the classic ignite-and-deflect, keep it), "flash" (the blade flashed, as a saber does when
+  it blocks a bolt: keep it), "stop" (a swing that stops dead), "snap" (a
+  swing that snaps back) or "swing" (the blade at full speed, the bolt batted on). Its "to" is already on the blade where the bolt
+  meets it and its "from" is a shooter off the side of the picture, so keep it a deflect and keep both unless the frame clearly shows
+  no lit saber there. A dark frame with a freshly lit blade is a real shot, not a setup frame.
 Return the cues in the same order with the same ids. Be decisive and concrete.`;
 
 const SCHEMA = {
@@ -77,7 +81,7 @@ export async function planCues({ frames, cues, comp, notes, cadence }) {
   const content = [];
   // cadence: a one-paragraph summary of timings measured from a reference clip the editor chose (see the Cadence card)
   const ref = cadence ? `\nReference cadence the editor wants this edit to feel like (measured from a reference clip; prefer these flight times and keep the rhythm, but the frames still decide what is a real shot): ${cadence}` : '';
-  content.push({ type: 'text', text: `Video: ${comp.width}x${comp.height}, ${comp.duration.toFixed(1)} s. ${notes ? 'Editor notes: ' + notes : ''}${ref}\nCue sheet (times in seconds; "from"/"to" are the editor's current guesses):\n${JSON.stringify(cues.map((q) => ({ id: q.id, t: Math.round(q.t * 100) / 100, dur: q.dur, score: q.score, kind: q.kind, look: q.look, from: q.from, to: q.to, ...(q.blade ? { blade: true } : {}) })), null, 0)}` });
+  content.push({ type: 'text', text: `Video: ${comp.width}x${comp.height}, ${comp.duration.toFixed(1)} s. ${notes ? 'Editor notes: ' + notes : ''}${ref}\nCue sheet (times in seconds; "from"/"to" are the editor's current guesses):\n${JSON.stringify(cues.map((q) => ({ id: q.id, t: Math.round(q.t * 100) / 100, dur: q.dur, score: q.score, kind: q.kind, look: q.look, from: q.from, to: q.to, ...(q.blade ? { blade: true, trigger: q.trigger || 'stop' } : {}) })), null, 0)}` });
   for (const f of frames) {
     content.push({ type: 'text', text: `Frame for cue ${f.id} at ${Number(f.t).toFixed(2)} s:` });
     content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: f.jpeg } });

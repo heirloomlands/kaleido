@@ -11,7 +11,9 @@ export function times(c) {
 export const SWING_FR = 2;                                      // the swing is marked this many frames after the impact
 export const PHYS_DEFAULT = { bounce: 0.9, slide: 0.85 };
 export const D3_DEFAULT = { fromZ: 0, tilt: 0, face: 0, swingZ: 0, viaZ: 0 };
-export const CAM_DEFAULT = 2.5;                                 // camera distance from the subject, in frame heights
+export const CAM_DEFAULT = 2.5;
+export const MIN_OUT_SPEED = 0.85;                              // a ricochet keeps at least this much of the bolt's speed
+export const MAX_RICOCHET = 0.7;                                // seconds; a ricochet is out of the shot by then                                 // camera distance from the subject, in frame heights
 
 export function makePhysics(ctx) {
   const fpsOf = () => ctx.fps() || 30;
@@ -123,11 +125,13 @@ export function makePhysics(ctx) {
     const vin = vIn(c), vb = bladeVel(c, geo), vr = V.sub(vin, vb), vn = V.dot(vr, geo.n);
     let vout = V.add(V.add(V.mul(geo.n, -e * vn), V.mul(V.sub(vr, V.mul(geo.n, vn)), k)), vb);
     if (V.len(vout) < 0.05) vout = V.mul(geo.n, Math.sign(-vn || 1) * 0.5 * V.len(vin));
+    // a bolt is energy, not a ball: it leaves the blade nearly as fast as it came (never a slow drift away)
+    const keep = MIN_OUT_SPEED * V.len(vin); if (V.len(vout) < keep) vout = V.mul(V.unit(vout), keep);
     const B = B3(c), end = traceOut(B, vout);
     c.via3 = end.P.map(r3);
     c.via = end.p.map(r3);
     const D = ctx.comp()?.duration || 1e9;
-    c.out = r3(clamp(end.t, 2 / fpsOf(), Math.max(2 / fpsOf(), Math.min(2, D - T.m))));
+    c.out = r3(clamp(end.t, 2 / fpsOf(), Math.max(2 / fpsOf(), Math.min(MAX_RICOCHET, D - T.m))));
     c.exit = end.why;
     c.phys = true; c.viaHand = false;
     return true;
@@ -137,15 +141,15 @@ export function makePhysics(ctx) {
     const cp = ctx.crop() || [0, 0, 1, 1], m = 0.04, dt = 1 / (fpsOf() * 4), Zc = camZ();
     const inside = (p) => p[0] >= cp[0] - m && p[0] <= cp[2] + m && p[1] >= cp[1] - m && p[1] <= cp[3] + m;
     let last = { P: P0, ...project(P0), t: 0 };
-    for (let t = dt; t <= 2; t += dt) {
+    for (let t = dt; t <= MAX_RICOCHET; t += dt) {
       const P = V.add(P0, V.mul(v, t));
-      if (P[2] > Zc * 0.85) return { ...last, P: last.P, t, why: 'past the camera' };       // through the fourth wall
-      if (P[2] < -6 * Zc) return { P, ...project(P), t, why: 'into the distance' };
+      if (P[2] > Zc * 0.6) return { ...last, P: last.P, t, why: 'past the camera' };        // through the fourth wall
+      if (P[2] < -3 * Zc) return { P, ...project(P), t, why: 'into the distance' };
       const pr = project(P);
       if (!inside(pr.p)) return { P, ...pr, t, why: 'out of the picture' };
       last = { P, ...pr, t };
     }
-    return { ...last, why: 'still in the picture after 2 s' };
+    return { ...last, why: `gone after ${MAX_RICOCHET} s` };
   }
   /**
    * A leg of a bolt sampled along its flight: picture position, perspective scale and depth at each step. Used by the

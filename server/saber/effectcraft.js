@@ -106,13 +106,17 @@ export function buildCommands(spec) {
   const crop = spec.crop || [0, 0, 1, 1];
   const inCrop = (p) => p[0] >= crop[0] && p[0] <= crop[2] && p[1] >= crop[1] && p[1] <= crop[3];
   const lerp = (p, q, s) => [p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s];
-  const k720 = H / 720;                                                  // the looks were tuned at 720p
+  const k720 = Math.min(W, H) / 720;                                     // the looks were tuned on a 720-pixel short side
+  // A film bolt is a long, thin streak: a white-hot core in a tight coloured glow with a soft bloom round it. Its length
+  // is fixed in the picture (about a quarter of the short side), whatever distance it flies.
+  const boltPx = Math.min(W, H) * 0.26, coreTh = 14 * k720;
+  const dist = (p, q) => Math.hypot((q[0] - p[0]) * W, (q[1] - p[1]) * H);
   const behindSpans = [];                                                // [from, to] seconds each bolt run spends behind the subject
   /**
    * One Beam layer from a (picture) to b. keys: [[time, percent along a→b]] for the head of the bolt;
    * th0 / th1: thickness at a / b; len: the bolt's length as a percentage of a→b.
    */
-  const drawBeam = (add, name, { a, b, keys, th0, th1, len }, look) => {
+  const drawBeam = (add, name, { a, b, keys, th0, th1, len, soft, bloom = true }, look) => {
     n++;
     const L = LOOKS[look] || LOOKS.red;
     const t0 = keys[0][0], t1 = Math.max(t0 + 0.02, keys[keys.length - 1][0]);
@@ -125,7 +129,7 @@ export function buildCommands(spec) {
     const set = (p, value) => add('prop.set', { layer: '#1', path: `effects/#1/${p}`, value });
     set('compositeOnOriginal', false); set('perspective3d', false);
     set('startPoint', px(a)); set('endPoint', px(b));
-    set('length', r2(Math.min(100, len))); set('startThickness', r2(th0)); set('endThickness', r2(th1)); set('softness', 35);
+    set('length', r2(Math.min(100, Math.max(1, len)))); set('startThickness', r2(th0)); set('endThickness', r2(th1)); set('softness', soft ?? 80);
     set('insideColor', hex(L.inside)); set('outsideColor', hex(L.outside));
     let last = -1;
     for (const [t, v] of keys) {
@@ -133,10 +137,16 @@ export function buildCommands(spec) {
       add('prop.addKey', { layer: '#1', path: 'effects/#1/time', time: r2(t), timeBase: 'comp', value: r2(v) });
       last = t;
     }
-    add('effect.apply', { effect: 'ec.stylize.glow', layers: ['#1'] });
-    const g = (p, value) => add('prop.set', { layer: '#1', path: `effects/#2/${p}`, value });
-    g('based', 0); g('threshold', 20); g('radius', Math.round(22 + Math.max(th0, th1) * 2.6)); g('intensity', 3); g('operation', 0); g('glowOperation', 1);
-    g('colors', 1); g('colorA', hex(L.glow)); g('colorB', hex(L.outside)); g('colorLooping', 0);
+    // two glows: a tight one that makes the colour, a wide faint one that lights the air round it
+    const th = Math.max(th0, th1);
+    const glow = (i, radius, intensity) => {
+      add('effect.apply', { effect: 'ec.stylize.glow', layers: ['#1'] });
+      const g = (p, value) => add('prop.set', { layer: '#1', path: `effects/#${i}/${p}`, value });
+      g('based', 0); g('threshold', 20); g('radius', Math.round(radius)); g('intensity', intensity); g('operation', 0); g('glowOperation', 1);
+      g('colors', 1); g('colorA', hex(L.glow)); g('colorB', hex(L.outside)); g('colorLooping', 0);
+    };
+    glow(2, 4 + th * 1.5, 3);
+    if (bloom) glow(3, 8 + th * 4.6, 1.5);
   };
   // A flat bolt. Bolts only live inside the picture: the path is cut to the crop (Liang–Barsky) and its timing cut
   // with it, so a bolt coming from a black margin or from off-frame appears at the picture's edge at the right moment.
@@ -144,18 +154,17 @@ export function buildCommands(spec) {
     const u = clipSegment(a0, b0, crop);
     if (!u) return;
     const [u0, u1] = u;
-    const thick = (cue.thickness || 12) * k720;
+    const thick = coreTh, a = lerp(a0, b0, u0), b = lerp(a0, b0, u1);
     drawBeam(addTo(front), name, {
-      a: lerp(a0, b0, u0), b: lerp(a0, b0, u1),
-      keys: [[t0 + (t1 - t0) * u0, 0], [t0 + (t1 - t0) * u1, 100]],
-      th0: thick, th1: Math.max(2, thick * 0.6), len: (cue.length || 14) / Math.max(0.05, u1 - u0),
+      a, b, keys: [[t0 + (t1 - t0) * u0, 0], [t0 + (t1 - t0) * u1, 100]],
+      th0: thick, th1: thick * 0.85, len: (boltPx / Math.max(1, dist(a, b))) * 100,
     }, look);
   };
   // A 3D bolt, from its samples. A straight line in 3D is a straight line in the picture, so each run of the leg is
   // one Beam; perspective only changes how fast the bolt moves along it (keyed at every sample) and how thick it is.
   const beam3d = (name, samples, look, cue) => {
     if (!Array.isArray(samples) || samples.length < 2) return;
-    const S = samples.map((q) => ({ t: +q.t, p: [+q.p[0], +q.p[1]], s: Math.min(6, Math.max(0.05, +q.s || 1)), z: +q.z || 0 }));
+    const S = samples.map((q) => ({ t: +q.t, p: [+q.p[0], +q.p[1]], s: Math.min(3, Math.max(0.05, +q.s || 1)), z: +q.z || 0 }));
     // split where the bolt crosses the subject's plane: in front of the performer, or behind them
     const runs = []; let cur = [S[0]];
     for (let i = 1; i < S.length; i++) {
@@ -168,8 +177,7 @@ export function buildCommands(spec) {
       cur.push(b);
     }
     runs.push(cur);
-    const full = Math.hypot(S.at(-1).p[0] - S[0].p[0], S.at(-1).p[1] - S[0].p[1]) || 1e-6;
-    const thick = (cue.thickness || 12) * k720;
+    const thick = coreTh;
     runs.forEach((run, ri) => {
       if (run.length < 2) return;
       const isBehind = run.some((q) => q.z < -1e-4);
@@ -193,29 +201,43 @@ export function buildCommands(spec) {
       const tag = runs.length > 1 ? (isBehind ? ' (behind)' : ' (front)') + (runs.length > 2 ? ` ${ri + 1}` : '') : '';
       drawBeam(addTo(isBehind ? behind : front), name + tag, {
         a: lerp(a0, b0, u0), b: lerp(a0, b0, u1), keys,
-        th0: Math.max(1.5, thick * A.s), th1: Math.max(1.5, thick * B.s), len: ((cue.length || 14) * full) / Math.max(1e-6, visLen),
+        th0: Math.max(1.5, thick * A.s), th1: Math.max(1.5, thick * B.s),
+        len: ((boltPx * (A.s + B.s)) / 2 / Math.max(1, dist(lerp(a0, b0, u0), lerp(a0, b0, u1)))) * 100,
       }, look);
       if (isBehind) behindSpans.push([A.t, B.t]);
     });
   };
-  // The flash where a bolt strikes: a small hot star that bursts out and fades in about a tenth of a second, in the
-  // bolt's colour (a flat disc reads as a white blob, not as energy).
-  const spark = (name, t, at, look, size) => {
+  // Where a bolt strikes the blade: a white flash that is gone in two or three frames, and a few short sparks spraying
+  // off it in the bolt's colour (no cartoon star).
+  const spark = (name, t, at, look, size, dir) => {
     if (!inCrop(at)) return;
     const add = addTo(front);
-    const L = LOOKS[look] || LOOKS.red;
-    const end = Math.min(spec.duration, t + 0.14);
-    add('layer.newShape', { kind: 'star', name, size: [size, size], fill: L.inside, position: px(at) });
-    add('layer.setBlendMode', { layers: ['#1'], mode: 'Add' });
-    add('layer.timing', { layers: ['#1'], in: r2(t), out: r2(end) });
-    add('prop.set', { layer: '#1', path: 'transform/rotation', value: Math.round((at[0] * 997 + at[1] * 613) % 72) });
-    add('prop.addKey', { layer: '#1', path: 'transform/opacity', time: r2(t), timeBase: 'comp', value: 100 });
+    const end = Math.min(spec.duration, t + 0.09);
+    // the burst: a short, fat, very soft beam across the bolt's line, there for two or three frames
+    const across = (Number.isFinite(dir) ? dir : 0) + Math.PI / 2, rPx = size * 0.45;
+    const p0 = [at[0] - (Math.cos(across) * rPx) / W, at[1] - (Math.sin(across) * rPx) / H], p1 = [at[0] + (Math.cos(across) * rPx) / W, at[1] + (Math.sin(across) * rPx) / H];
+    drawBeam(add, name, { a: p0, b: p1, keys: [[t, 100], [end, 100.01]], th0: size * 1.5, th1: size * 1.5, len: 100, soft: 100 }, look);
+    // sparks: mostly back along the way the bolt came and out along the ricochet, a few anywhere
+    let seed = Math.floor(at[0] * 7919 + at[1] * 104729 + t * 1013) >>> 0 || 1;
+    const rnd = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
+    const base = Number.isFinite(dir) ? dir : rnd() * Math.PI * 2;
+    for (let i = 0; i < 5; i++) {
+      const ang = base + (rnd() - 0.5) * 2.2 + (i % 2 ? Math.PI * 0.15 : 0), lenPx = Math.min(W, H) * (0.03 + rnd() * 0.05);
+      const b = [at[0] + (Math.cos(ang) * lenPx) / W, at[1] + (Math.sin(ang) * lenPx) / H], t1 = Math.min(spec.duration, t + 0.05 + rnd() * 0.06);
+      if (!inCrop(b)) continue;
+      drawBeam(add, `${name} spray ${i + 1}`, { a: at, b, keys: [[t, 0], [t1, 100]], th0: 2.5 * k720, th1: 1.5 * k720, len: 45, soft: 40, bloom: false }, look);
+    }
+  };
+  // The blade flares where a bolt strikes it: a white glow along the whole blade that follows it through the swing
+  // and fades in two frames, the way a saber flashes when a bolt hits it.
+  const bladeFlare = (name, t, blade, swing) => {
+    if (!blade || !inCrop(blade[0]) && !inCrop(blade[1])) return;
+    const add = addTo(front), end = Math.min(spec.duration, t + 2.2 / fr), t2 = Math.min(end, t + 2 / fr);
+    drawBeam(add, name, { a: blade[0], b: blade[1], keys: [[t, 100], [end, 100.01]], th0: coreTh * 2.4, th1: coreTh * 2.4, len: 100, soft: 100 }, 'white');
+    if (swing) { add('prop.addKey', { layer: '#1', path: 'effects/#1/startPoint', time: r2(t), timeBase: 'comp', value: px(blade[0]) }); add('prop.addKey', { layer: '#1', path: 'effects/#1/startPoint', time: r2(t2), timeBase: 'comp', value: px(swing[0]) });
+      add('prop.addKey', { layer: '#1', path: 'effects/#1/endPoint', time: r2(t), timeBase: 'comp', value: px(blade[1]) }); add('prop.addKey', { layer: '#1', path: 'effects/#1/endPoint', time: r2(t2), timeBase: 'comp', value: px(swing[1]) }); }
+    add('prop.addKey', { layer: '#1', path: 'transform/opacity', time: r2(t), timeBase: 'comp', value: 85 });
     add('prop.addKey', { layer: '#1', path: 'transform/opacity', time: r2(end), timeBase: 'comp', value: 0 });
-    add('prop.addKey', { layer: '#1', path: 'transform/scale', time: r2(t), timeBase: 'comp', value: [35, 35, 100] });
-    add('prop.addKey', { layer: '#1', path: 'transform/scale', time: r2(end), timeBase: 'comp', value: [150, 150, 100] });
-    add('effect.apply', { effect: 'ec.stylize.glow', layers: ['#1'] });
-    const g = (p, value) => add('prop.set', { layer: '#1', path: `effects/#1/${p}`, value });
-    g('based', 0); g('threshold', 20); g('radius', Math.round(size * 0.9)); g('intensity', 2.5); g('glowOperation', 1); g('colors', 1); g('colorA', hex(L.glow)); g('colorB', hex(L.outside)); g('colorLooping', 0);
   };
   for (const c of spec.cues || []) {
     if (c.skip) continue;
@@ -228,12 +250,13 @@ export function buildCommands(spec) {
     const incoming = () => (legIn ? beam3d(`Bolt ${tag}`, legIn.samples, c.look, c) : beam(`Bolt ${tag}`, t0, t1, c.from, c.to, c.look, c));
     if (c.kind === 'deflect' && c.via) {
       incoming();
-      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.045));
+      if (c.blade && spec.flare !== false) bladeFlare(`Blade flare ${tag}`, t1, c.blade, c.swing);
+      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.03), Math.atan2((c.via[1] - c.to[1]) * H, (c.via[0] - c.to[0]) * W));
       if (legOut) beam3d(`Bolt ${tag} ricochet`, legOut.samples, c.look, c);
       else beam(`Bolt ${tag} ricochet`, t1, t1 + out, c.to, c.via, c.look, c);
     } else if (c.kind === 'hit') {
       incoming();
-      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.04));
+      spark(`Spark ${tag}`, t1, c.to, c.look, Math.round(Math.min(W, H) * 0.03), Math.atan2((c.from[1] - c.to[1]) * H, (c.from[0] - c.to[0]) * W));
     } else {
       incoming();
     }

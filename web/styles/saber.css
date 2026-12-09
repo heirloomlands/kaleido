@@ -67,6 +67,22 @@ button.sb-tl:hover { color: var(--cyan); }
 .sb-planview .list li { align-items: flex-start; }
 .sb-planview .list .name { white-space: normal; font-family: var(--font-display); font-size: 0.84rem; }
 /* Auto */
+.sb-phone #sb-phone { display: flex; flex-direction: column; gap: 0.55rem; }
+.sb-phone-step { display: grid; grid-template-columns: 24px 1fr; gap: 0.55rem; align-items: start; }
+.sb-phone-step b { display: block; font-size: 0.86rem; } .sb-phone-step small { display: block; color: var(--bone-3); font-size: 0.74rem; line-height: 1.4; margin-top: 0.15rem; }
+.sb-phone-n { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; font-family: var(--font-display); font-size: 0.72rem; color: var(--bone-2); }
+.sb-phone-step.done .sb-phone-n { border-color: var(--acid); color: var(--acid); }
+.sb-phone-cam { display: block; font-size: 0.74rem; color: var(--bone-2); } .sb-phone-cam input { accent-color: var(--ember); }
+.sb-phone-step small.sb-phone-warn { color: var(--warn); }
+.sb-play { border-top: 1px solid var(--line); padding-top: 0.55rem; }
+.sb-play-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; font-size: 0.86rem; }
+.sb-play > small { display: block; color: var(--bone-3); font-size: 0.74rem; line-height: 1.4; margin: 0.15rem 0 0.35rem; }
+.sb-play ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.sb-play li { display: grid; grid-template-columns: 1fr auto auto; gap: 0.5rem; align-items: center; font-size: 0.76rem; }
+.sb-play li .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sb-play li small { color: var(--bone-3); }
+.sb-play-bar { width: 80px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; } .sb-play-bar i { display: block; height: 100%; background: var(--acid); transition: width 0.4s; }
+.sb-phone-how { font-size: 0.8rem; color: var(--bone-2); padding: 0.5rem 0.6rem; border: 1px dashed var(--line-strong); border-radius: 10px 3px 10px 3px; }
+
 .sb-auto-hint { font-size: 0.76rem; margin: 0 0 0.4rem; }
 .sb-auto-choice { display: flex; flex-direction: column; gap: 4px; }
 .sb-auto-choice label { display: grid; grid-template-columns: 18px 1fr; gap: 0.5rem; align-items: start; padding: 0.45rem 0.6rem; background: var(--ink-1); border: 1px solid var(--line); border-radius: 10px 3px 10px 3px; cursor: pointer; }
@@ -92,3 +108,48 @@ button.sb-tl:hover { color: var(--cyan); }
 .sb-run-log { max-height: 220px; overflow: auto; font-size: 0.7rem; white-space: pre-wrap; color: var(--bone-3); }
 @media (max-width: 1000px) { .sb-grid { grid-template-columns: 1fr; } }
 @media (max-width: 700px) { .sb-cue { grid-template-columns: 24px 26px 70px 1fr 1fr; } .sb-score, .sb-dur, .sb-note { display: none; } }
+
+/* exact frames: typed frame numbers in the cue timing, go-to-frame in the transport */
+.sb-frame { display: inline-flex; align-items: center; gap: 0.3rem; }
+.sb-frame span { font-size: 0.72rem; color: var(--muted, #9a94a6); }
+.sb-frame input { width: 5.5rem; font-variant-numeric: tabular-nums; }
+.sb-secs { font-size: 0.72rem; color: var(--muted, #9a94a6); font-variant-numeric: tabular-nums; min-width: 4.5rem; }
+.sb-gotol { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.78rem; }
+.sb-goto { width: 5.5rem; font-variant-numeric: tabular-nums; }
+
+/* sound library + mix a copy */
+.sb-snd-import { gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0 0.8rem; }
+.sb-snd-path { flex: 1 1 18rem; min-width: 0; }
+.sb-snd-clips { list-style: none; padding: 0; margin: 0.3rem 0; display: grid; gap: 0.25rem; max-height: 18rem; overflow: auto; }
+.sb-snd-clips li { display: flex; align-items: center; gap: 0.5rem; }
+.sb-snd-clips li.off { opacity: 0.45; }
+.sb-mix { gap: 0.6rem; flex-wrap: wrap; align-items: center; margin: 0.4rem 0; }
+.sb-snd-clips .mono { white-space: nowrap; }
+
+/* Auto's progress bar, above every tab */
+#sb-busy { display: grid; gap: 0.5rem; margin-top: 0.8rem; }
+#sb-busy:empty { display: none; }
+.sb-busy-run { padding: 0.55rem 0.8rem; border-radius: 12px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); }
+.sb-run .sb-busy-run { margin: 0.5rem 0; }
+.sb-busy-top { display: flex; gap: 0.7rem; align-items: baseline; flex-wrap: wrap; font-size: 0.85rem; }
+.sb-busy-top span:nth-child(2) { opacity: 0.7; flex: 1; }
+.sb-busy-track { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); overflow: hidden; margin-top: 0.4rem; }
+.sb-busy-track i { display: block; height: 100%; background: linear-gradient(90deg, #ff4d4d, #ffb199); transition: width 1.2s linear; }
+
+/* checkpoints and comments on a run */
+.sb-ck, .sb-cm { margin: 0.6rem 0; padding: 0.6rem 0.8rem; border-radius: 12px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); }
+.sb-ck-head { display: flex; justify-content: space-between; align-items: center; }
+.sb-ck-list, .sb-cm-list { list-style: none; padding: 0; margin: 0.4rem 0 0; display: grid; gap: 0.3rem; }
+.sb-ck-list li, .sb-cm-list li { display: flex; gap: 0.6rem; align-items: center; }
+.sb-ck-list li > span:first-child, .sb-cm-list li > span:first-child { flex: 1; }
+.sb-cm-list li.used { opacity: 0.55; }
+.sb-cm-add { gap: 0.4rem; margin-top: 0.5rem; align-items: flex-start; flex-wrap: wrap; }
+.sb-cm-text { flex: 1 1 16rem; min-width: 0; resize: vertical; font: inherit; color: inherit; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; padding: 0.4rem 0.55rem; }
+
+/* the studio: runs on the left, the open run's panel above the editor */
+.sb-runlist { display: grid; gap: 0.25rem; max-height: 320px; overflow: auto; }
+.sb-runrow { display: grid; grid-template-columns: 1fr auto; align-items: center; cursor: pointer; }
+.sb-more > summary { cursor: pointer; font-weight: 600; padding: 0.2rem 0; }
+.sb-more[open] > summary { margin-bottom: 0.7rem; }
+.sb-run-log { margin-top: 0.5rem; }
+.sb-run-log > summary { cursor: pointer; opacity: 0.75; }

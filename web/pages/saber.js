@@ -47,6 +47,7 @@ export async function mount(el) {
     }
     if (typing) return;
     if (e.key === ',' || e.key === '.') { e.preventDefault(); showFrame(shownFrame() + (e.key === '.' ? 1 : -1)); }
+    if ((e.key === 'x' || e.key === 'X') && S.sel >= 0) { e.preventDefault(); toggleCue(S.sel); }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { if (el?.id === 'sb-videos') return; e.preventDefault(); if (tag === 'INPUT') el.blur(); const d = e.key === 'ArrowRight' ? 1 : -1; if (S.arrows === 'frame') keepScroll(() => showFrame(shownFrame() + d)); else stepCue(d); }
   };
   document.addEventListener('keydown', onKey);
@@ -237,7 +238,7 @@ function stageCard() {
       h('label.toggle', { title: 'Show the blade marks (H T at impact, h t a couple of frames later: they aim the ricochet) and the performer points (pink: they hide bolts that pass behind you). Otherwise they only show while you mark or drag them.' }, h('input', { type: 'checkbox', checked: !!S.showMarks, onchange: (e) => { S.showMarks = e.target.checked; } }), 'show marks'),
     ),
     timeline,
-    h('p.muted.sb-aimhelp#sb-aimhelp', 'Space plays and pauses; ← and → (or ⏮ ⏭) go from cue to cue; , and . step one frame. Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. For a deflect, ⟋ mark blade (hilt H, then tip T on the impact frame) lets physics bounce the bolt off it; ↻ mark swing adds the blade\'s motion. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
+    h('p.muted.sb-aimhelp#sb-aimhelp', 'X turns the selected shot off or back on (an off shot stays in the list, greyed, but is left out of the video). Space plays and pauses; ← and → (or ⏮ ⏭) go from cue to cue; , and . step one frame. Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. For a deflect, ⟋ mark blade (hilt H, then tip T on the impact frame) lets physics bounce the bolt off it; ↻ mark swing adds the blade\'s motion. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
   );
 }
 function paintMeta() {
@@ -918,7 +919,7 @@ function depthPanel(c) {
 function cueRows() {
   const looks = S.status?.looks || {};
   return (h('div.sb-cuelist', S.cues.map((c, i) => h('div.sb-cue', { class: `${i === S.sel ? 'on' : ''} ${c.skip ? 'skip' : ''}`, style: { '--dc': `rgb(${LOOK_RGB[c.look] || LOOK_RGB.red})` }, onclick: (e) => { if (e.target.closest('select, input, button')) return; select(i); } },
-    h('button.sb-keep', { class: c.skip ? '' : 'on', title: 'Keep / drop', onclick: () => { c.skip = !c.skip; paintCues(); } }, c.skip ? '○' : '●'),
+    h('button.sb-keep', { class: c.skip ? '' : 'on', title: c.skip ? 'Off: this shot is left out of the video. Click (or press X) to turn it back on.' : 'On: this shot is in the video. Click (or press X) to turn it off without deleting it.', onclick: () => toggleCue(i) }, h('span.sb-keep-knob')),
     h('b.sb-num', String(c.id)),
     h('button.sb-t', { onclick: () => select(i, true), title: 'Jump the video here' }, fmtT(c.t)),
     h('span.sb-score', { title: c.traits ? `attack ${c.traits.attack} · bright ${c.traits.brightness} · sweep ${c.traits.sweep}` : '' }, `${c.rhythm ? '⚠ ' : ''}${c.src === 'hand' ? 'hand' : c.src === 'flash' ? 'flash' : `${Math.round(c.score * 100)}%${c.flash ? ' ✦' : ''}`}`),
@@ -931,6 +932,8 @@ function cueRows() {
     i === S.sel ? timingRow(c) : null,
   ))));
 }
+/** Turns a shot off (left out of the video, kept in the list) or back on. */
+function toggleCue(i) { const c = S.cues[i]; if (!c) return; keepScroll(() => { c.skip = !c.skip; paintCues(); }); }
 /** Which buttons the ← → keys stand in for: 'cue' (the default) or 'frame', whichever pair you clicked last. */
 function arrowsTo(mode) {
   if (S.arrows === mode || (!S.arrows && mode === 'cue')) return;

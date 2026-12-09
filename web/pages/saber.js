@@ -240,7 +240,7 @@ function stageCard() {
       h('label.toggle', { title: 'Show the blade marks (H T at impact, h t a couple of frames later: they aim the ricochet) and the performer points (pink: they hide bolts that pass behind you). Otherwise they only show while you mark or drag them.' }, h('input', { type: 'checkbox', checked: !!S.showMarks, onchange: (e) => { S.showMarks = e.target.checked; } }), 'show marks'),
     ),
     timeline,
-    h('p.muted.sb-aimhelp#sb-aimhelp', 'N (or + Add cue) adds a cue on the frame showing now. X turns the selected shot off or back on (an off shot stays in the list, greyed, but is left out of the video). Space plays and pauses; ← and → (or ⏮ ⏭) go from cue to cue; , and . step one frame. Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. For a deflect, ⟋ mark blade (hilt H, then tip T on the impact frame) lets physics bounce the bolt off it; ↻ mark swing adds the blade\'s motion. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
+    h('details.sb-help', { open: !!S.helpOpen, ontoggle: (e) => { S.helpOpen = e.target.open; } }, h('summary', 'Keys and how to aim'), h('p.muted.sb-aimhelp#sb-aimhelp', 'N (or + Add cue) adds a cue on the frame showing now. X turns the selected shot off or back on (an off shot stays in the list, greyed, but is left out of the video). Space plays and pauses; ← and → (or ⏮ ⏭) go from cue to cue (after you click ◀ frame or frame ▶ they step frames instead, until you click a cue button again); , and . step one frame; Ctrl+Z undoes and Ctrl+Y redoes. Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. For a deflect, ⟋ mark blade (hilt H, then tip T on the impact frame) lets physics bounce the bolt off it; ↻ mark swing adds the blade\'s motion. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.')),
   );
 }
 function paintMeta() {
@@ -736,7 +736,13 @@ function checkRhythm() {
   paintCues();
   toast(n ? `${n} cue${n === 1 ? '' : 's'} come faster than the reference. They are marked ⚠; drop them if they are not real shots.` : 'Every kept cue fits the reference rhythm.', n ? '' : 'ok');
 }
-function renumber() { S.cues.forEach((c, i) => { c.id = i + 1; }); }
+/** Cue numbers never change once given: a new cue (or one without a number) gets the next free number, so adding,
+ *  moving or deleting a cue leaves every other cue's number where it was. A fresh scan numbers its cues in order. */
+function renumber() {
+  const seen = new Set(); let max = 0;
+  for (const c of S.cues) if (c.id > 0) max = Math.max(max, c.id);
+  for (const c of S.cues) { if (!(c.id > 0) || seen.has(c.id)) c.id = ++max; seen.add(c.id); }
+}
 async function monoSamples() {
   const ctx = getCtx();
   let buf;
@@ -1515,6 +1521,10 @@ function pushToRun() {
     } catch (e) {
       if (/changed elsewhere/.test(e.message)) { toast('This video’s shots were changed on the Auto tab; loading that version.', 'warn'); await pullRun(id, true); }
       else if (/working on this video/.test(e.message)) { S.syncNote = 'Auto is working on this video; your edits will be saved when it is done.'; paintSync(); pushToRun(); }
+      else if (/fetch|network|load failed/i.test(e.message)) {   // Kaleido is restarting or not running: keep trying, nothing is lost
+        S.syncNote = 'Kaleido is not reachable right now; your edits are kept here and will be saved as soon as it is back.'; paintSync();
+        clearTimeout(S.retryTimer); S.retryTimer = setTimeout(() => { S.syncNote = null; pushToRun(); }, 3000);
+      }
       else toast(`Could not save to Auto: ${e.message}`, 'bad');
     }
   }, 900);

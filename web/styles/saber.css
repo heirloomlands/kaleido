@@ -163,3 +163,10 @@ button.sb-tl:hover { color: var(--cyan); }
 
 /* the add-cue button by the player */
 .sb-addcue { color: var(--acid); border-color: var(--acid); font-weight: 700; }
+
+/* the editor's help text, folded away until opened */
+.sb-help { margin: 0.6rem 0 0; }
+.sb-help > summary { cursor: pointer; font-size: 0.8rem; color: var(--bone-3); list-style: none; }
+.sb-help > summary::before { content: '▸ '; }
+.sb-help[open] > summary::before { content: '▾ '; }
+.sb-help > summary::-webkit-details-marker { display: none; }

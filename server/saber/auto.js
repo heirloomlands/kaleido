@@ -216,9 +216,9 @@ async function start(run, keepPlan = false) {
   return afterPlan(run, cad, P);
 }
 
-async function afterPlan(run, cad, P) {
+async function afterPlan(run, cad, P, only = null) {
   const st = run.settings;
-  physics(run, cad, P);
+  physics(run, cad, P, only);
   await build(run);
   const unsure = run.unsure = run.cues.filter((c) => !c.skip && (c.confidence ?? 1) < st.sure).map((c) => c.id);
   const wait = st.review === 'draft' || (st.review === 'unsure' && unsure.length);
@@ -447,11 +447,12 @@ function throughBody(run, c) {
   }
   return false;
 }
-function physics(run, cad, P) {
+function physics(run, cad, P, only = null) {
   const st = run.settings, r = rng(run.id + 'd'), ph = cad?.stats?.physics;
   const toCam = ph?.toCamera ?? 0.2, behind = ph?.behind ?? 0.25;
   for (const c of run.cues) {
     if (c.skip || c.kind !== 'deflect') continue;
+    if (only && !only.has(c)) continue;                     // a revision re-aims only the shots it changed
     if (!c.blade) { if (!c.via) c.via = [c.to[0] > 0.5 ? 0 : 1, 0.1]; continue; }
     const x = r();
     c.d3 = { ...D3_DEFAULT };
@@ -589,11 +590,26 @@ async function revise(run) {
   const open = (run.comments || []).filter((c) => !c.used);
   if (!open.length || !claudeReady()) { run.status = 'review'; run.stage = 'waiting for you'; run.why = open.length ? 'Claude is not set up, so comments cannot be applied.' : 'No new comments to apply.'; save(run); return; }
   stage(run, 'planning', 'Claude is reading your comments');
-  const extra = `The performer watched the draft and wrote: ${open.map((c) => '"' + c.text.replace(/"/g, "'") + '"').join(' ')}. Apply that to the shots below (keep, drop, re-aim, recolour). `;
+  const extra = `The performer watched the draft and wrote: ${open.map((c) => '"' + c.text.replace(/"/g, "'") + '"').join(' ')}. Apply that to the shots it is about (keep, drop, re-aim, recolour) and leave every other shot exactly as it is: same keep, kind, colour and points. `;
   const kept = run.cues.filter((c) => !c.skip);
-  await planWithClaude(run, cad, { extra, cues: kept });
+  // Every shot stays exactly as it is unless the comments are about it. Shots named by number ("cue 11", "#11",
+  // "11") are the only ones that may change; with no numbers named, only what Claude actually changed moves, and
+  // only those are re-aimed.
+  const before = new Map(run.cues.map((c) => [c, JSON.stringify(c)]));
+  const text = open.map((c) => c.text).join(' ');
+  const named = new Set([...text.matchAll(/(?:cue|queue|shot|point|#)?s*#?(d{1,3})/gi)].map((m) => Number(m[1])).filter((n) => run.cues.some((c) => c.id === n)));
+  await planWithClaude(run, cad, { extra, cues: named.size ? kept.filter((c) => named.has(c.id)) : kept });
+  const only = new Set();
+  for (const c of run.cues) {
+    const was = before.get(c);
+    if (was === undefined || was === JSON.stringify(c)) continue;
+    if (named.size && !named.has(c.id)) { for (const k of Object.keys(c)) delete c[k]; Object.assign(c, JSON.parse(was)); continue; }   // not asked about: put back
+    only.add(c);
+  }
+  for (const c of named) { const q = run.cues.find((x) => x.id === c); if (q) only.add(q); }
+  log(run, `revision: ${only.size ? `shot${only.size === 1 ? '' : 's'} ${[...only].map((c) => c.id).join(', ')} changed` : 'no shot changed'}; every other shot left as it was`);
   for (const c of open) c.used = new Date().toISOString();
-  return afterPlan(run, cad, P);
+  return afterPlan(run, cad, P, only);
 }
 
 /** Sounds for the shots the soundtrack does not already have. */

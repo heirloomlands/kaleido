@@ -160,3 +160,6 @@ button.sb-tl:hover { color: var(--cyan); }
 /* which arrow buttons the ← → keys drive */
 .sb-arrows-cue.on, .sb-arrows-frame.on { outline: 1px solid rgba(94, 242, 255, 0.7); }
 .sb-arrows-note { font-size: 0.78rem; }
+
+/* the add-cue button by the player */
+.sb-addcue { color: var(--acid); border-color: var(--acid); font-weight: 700; }

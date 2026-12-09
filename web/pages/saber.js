@@ -48,6 +48,7 @@ export async function mount(el) {
     if (typing) return;
     if (e.key === ',' || e.key === '.') { e.preventDefault(); showFrame(shownFrame() + (e.key === '.' ? 1 : -1)); }
     if ((e.key === 'x' || e.key === 'X') && S.sel >= 0) { e.preventDefault(); toggleCue(S.sel); }
+    if (e.key === 'n' || e.key === 'N') { e.preventDefault(); addCueHere(); }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { if (el?.id === 'sb-videos') return; e.preventDefault(); if (tag === 'INPUT') el.blur(); const d = e.key === 'ArrowRight' ? 1 : -1; if (S.arrows === 'frame') keepScroll(() => showFrame(shownFrame() + d)); else stepCue(d); }
   };
   document.addEventListener('keydown', onKey);
@@ -228,6 +229,7 @@ function stageCard() {
     stage,
     h('div.sb-transport',
       h('button.gbtn.big.play', { title: 'Play / pause (space)', onclick: () => (video.paused ? video.play() : video.pause()) }, '▶ / ❚❚'),
+      h('button.gbtn.sm.sb-addcue', { onclick: addCueHere, title: 'Add a new cue with its impact on this frame (N)' }, '+ Add cue'),
       h('button.gbtn.sm.sb-cuenav.sb-arrows-cue', { class: S.arrows !== 'frame' ? 'on' : '', onclick: () => { arrowsTo('cue'); stepCue(-1); }, title: 'Previous cue. Clicking this gives the ← → keys to cues.' }, '⏮ cue'),
       h('button.gbtn.sm.sb-cuenav.sb-arrows-cue', { class: S.arrows !== 'frame' ? 'on' : '', onclick: () => { arrowsTo('cue'); stepCue(1); }, title: 'Next cue. Clicking this gives the ← → keys to cues.' }, 'cue ⏭'),
       h('button.gbtn.sm.sb-arrows-frame', { class: S.arrows === 'frame' ? 'on' : '', onclick: () => { arrowsTo('frame'); showFrame(shownFrame() - 1); }, title: 'One frame back (,). Clicking this gives the ← → keys to frames (hold one down to run through them).' }, '◀ frame'),
@@ -238,7 +240,7 @@ function stageCard() {
       h('label.toggle', { title: 'Show the blade marks (H T at impact, h t a couple of frames later: they aim the ricochet) and the performer points (pink: they hide bolts that pass behind you). Otherwise they only show while you mark or drag them.' }, h('input', { type: 'checkbox', checked: !!S.showMarks, onchange: (e) => { S.showMarks = e.target.checked; } }), 'show marks'),
     ),
     timeline,
-    h('p.muted.sb-aimhelp#sb-aimhelp', 'X turns the selected shot off or back on (an off shot stays in the list, greyed, but is left out of the video). Space plays and pauses; ← and → (or ⏮ ⏭) go from cue to cue; , and . step one frame. Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. For a deflect, ⟋ mark blade (hilt H, then tip T on the impact frame) lets physics bounce the bolt off it; ↻ mark swing adds the blade\'s motion. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
+    h('p.muted.sb-aimhelp#sb-aimhelp', 'N (or + Add cue) adds a cue on the frame showing now. X turns the selected shot off or back on (an off shot stays in the list, greyed, but is left out of the video). Space plays and pauses; ← and → (or ⏮ ⏭) go from cue to cue; , and . step one frame. Select a cue, then click on the picture: first where the bolt comes from, then where it lands (and, for a deflect, where it bounces to). Drag the dots to adjust; they can sit out in the black, and the bolt only shows once it reaches the picture. For a deflect, ⟋ mark blade (hilt H, then tip T on the impact frame) lets physics bounce the bolt off it; ↻ mark swing adds the blade\'s motion. On the timeline, drag a cue to move it or drag its ends (and the deflect mark) to retime it; scroll to zoom in, double-click to see the whole video.'),
   );
 }
 function paintMeta() {
@@ -551,9 +553,29 @@ function detectCard() {
     h('label.sb-sens', h('span', 'Sensitivity'), sens),
     h('div.row', button('Scan the sound', { shape: 'blob', kind: 'primary', size: 'sm', onclick: scanAudio, disabled: !S.video }),
       button('Scan the picture too', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: scanVideo, disabled: !S.video, title: 'Looks for flashes of light frame by frame (slower)' }),
-      button('Add a cue here', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: () => { if (!S.videoEl) return; S.cues.push(newCue(S.videoEl.currentTime, 0.6, 'hand')); S.cues.sort((a, b) => a.t - b.t); autoAim(); S.sel = S.cues.findIndex((c) => c.src === 'hand' && Math.abs(c.t - S.videoEl.currentTime) < 0.01); paintCues(); }, disabled: !S.video })),
+      button('+ Add cue', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: addCueHere, disabled: !S.video })),
     h('div#sb-scan', { style: { marginTop: '0.6rem' } }),
   );
+}
+/**
+ * A new cue whose impact lands on the frame showing now: a deflect (the usual shot in these videos) coming in from
+ * the side, placed roughly so it is never left unaimed; the next clicks on the picture place where it comes from (A),
+ * where it meets the blade (B) and where it bounces to (C). The kind can be changed on its row.
+ */
+function addCueHere() {
+  const v = S.videoEl; if (!v) return;
+  v.pause();
+  const c = newCue(0, 0.6, 'hand');
+  const now = frameOf(v.currentTime) / fpsOf();
+  c.kind = 'deflect'; c.t = r3(Math.max(0, now - c.dur)); c.edited = true;
+  keepScroll(() => {
+    S.cues.push(c); S.cues.sort((a, b) => a.t - b.t); autoAim();
+    S.sel = S.cues.indexOf(c); S.aim = 'from';
+    showAt(times(c).m); paintCues();
+  });
+  const list = document.querySelector('#sb-cues .sb-cuelist'), row = list?.children[S.sel];
+  if (row) { const top = row.offsetTop - list.offsetTop; if (top < list.scrollTop || top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top - 8); }
+  toast(`Cue ${c.id} added on frame ${frameOf(now)}. Click where the bolt comes from (A), then where it meets the blade (B), then where it bounces to (C).`);
 }
 function newCue(t, score, src) {
   const p = activeCadence()?.stats;   // a chosen reference profile sets the flight and ricochet times of new cues
@@ -814,7 +836,7 @@ function undoButtons() {
 function paintUndo() { const el = document.getElementById('sb-undo'); if (el) el.replaceChildren(...undoButtons()); }
 function cuesCard() {
   return h('div.card', h('div.card-head', h('h3', h('span.step', '4'), 'The cue sheet'),
-    h('div.row', h('span#sb-undo.row', undoButtons()), h('label.sb-look', 'colour for new cues ', h('select.gsel', { onchange: (e) => { S.look = e.target.value; } }, Object.entries(S.status?.looks || {}).map(([k, l]) => h('option', { value: k, selected: k === S.look }, l.label)))),
+    h('div.row', button('+ Add cue', { shape: 'leaf', kind: 'primary', size: 'sm', title: 'Add a new cue with its impact on the frame showing now (N)', onclick: addCueHere }), h('span#sb-undo.row', undoButtons()), h('label.sb-look', 'colour for new cues ', h('select.gsel', { onchange: (e) => { S.look = e.target.value; } }, Object.entries(S.status?.looks || {}).map(([k, l]) => h('option', { value: k, selected: k === S.look }, l.label)))),
       button('Apply colour to all', { shape: 'leaf', kind: 'ghost', size: 'sm', onclick: () => { for (const c of S.cues) c.look = S.look; paintCues(); } }),
       button('Clear all', { shape: 'leaf', kind: 'danger', size: 'sm', onclick: () => { S.cues = []; S.sel = -1; paintCues(); } }))),
     h('div#sb-cues'));

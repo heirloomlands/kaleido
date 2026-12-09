@@ -34,7 +34,7 @@ export async function mount(el) {
     if (e.key === ',' || e.key === '.') { e.preventDefault(); showFrame(shownFrame() + (e.key === '.' ? 1 : -1)); }
     if (e.key === ' ' && !/^(BUTTON)$/.test(document.activeElement?.tagName || '')) { e.preventDefault(); S.videoEl.paused ? S.videoEl.play() : S.videoEl.pause(); }
     if (e.key === ' ' && document.activeElement?.tagName === 'BUTTON') { e.preventDefault(); document.activeElement.blur(); S.videoEl.paused ? S.videoEl.play() : S.videoEl.pause(); }
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { if (document.activeElement?.id === 'sb-videos') return; e.preventDefault(); stepCue(e.key === 'ArrowRight' ? 1 : -1); }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { if (document.activeElement?.id === 'sb-videos') return; e.preventDefault(); const d = e.key === 'ArrowRight' ? 1 : -1; if (S.arrows === 'frame') keepScroll(() => showFrame(shownFrame() + d)); else stepCue(d); }
   };
   document.addEventListener('keydown', onKey);
   await refresh();
@@ -58,6 +58,8 @@ async function refresh() {
 }
 function render() {
   const body = document.getElementById('sb-body'); if (!body) return;
+  // a full repaint keeps the page where it is: the studio holds its height until its parts have loaded again
+  if (!S.inRender) { S.inRender = true; const hgt = body.offsetHeight; body.style.minHeight = hgt + 'px'; try { keepScroll(render); } finally { S.inRender = false; } clearTimeout(S.holdTimer); S.holdTimer = setTimeout(() => { body.style.minHeight = ''; }, 1500); return; }
   document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === S.tab));
   const listFocused = document.activeElement?.id === 'sb-videos';
   clear(body);
@@ -212,10 +214,11 @@ function stageCard() {
     stage,
     h('div.sb-transport',
       h('button.gbtn.big.play', { title: 'Play / pause (space)', onclick: () => (video.paused ? video.play() : video.pause()) }, '▶ / ❚❚'),
-      h('button.gbtn.sm.sb-cuenav', { onclick: () => stepCue(-1), title: 'Previous cue (←)' }, '⏮ cue'),
-      h('button.gbtn.sm.sb-cuenav', { onclick: () => stepCue(1), title: 'Next cue (→)' }, 'cue ⏭'),
-      h('button.gbtn.sm', { onclick: () => showFrame(shownFrame() - 1), title: 'One frame back (,)' }, '◀'),
-      h('button.gbtn.sm', { onclick: () => showFrame(shownFrame() + 1), title: 'One frame on (.)' }, '▶'),
+      h('button.gbtn.sm.sb-cuenav.sb-arrows-cue', { class: S.arrows !== 'frame' ? 'on' : '', onclick: () => { arrowsTo('cue'); stepCue(-1); }, title: 'Previous cue. Clicking this gives the ← → keys to cues.' }, '⏮ cue'),
+      h('button.gbtn.sm.sb-cuenav.sb-arrows-cue', { class: S.arrows !== 'frame' ? 'on' : '', onclick: () => { arrowsTo('cue'); stepCue(1); }, title: 'Next cue. Clicking this gives the ← → keys to cues.' }, 'cue ⏭'),
+      h('button.gbtn.sm.sb-arrows-frame', { class: S.arrows === 'frame' ? 'on' : '', onclick: () => { arrowsTo('frame'); showFrame(shownFrame() - 1); }, title: 'One frame back (,). Clicking this gives the ← → keys to frames (hold one down to run through them).' }, '◀ frame'),
+      h('button.gbtn.sm.sb-arrows-frame', { class: S.arrows === 'frame' ? 'on' : '', onclick: () => { arrowsTo('frame'); showFrame(shownFrame() + 1); }, title: 'One frame on (.). Clicking this gives the ← → keys to frames (hold one down to run through them).' }, 'frame ▶'),
+      h('span.muted.sb-arrows-note#sb-arrows-note', arrowsNote()),
       seek, t, h('label.sb-gotol', 'go to', goto),
       h('label.toggle', h('input', { type: 'checkbox', checked: true, onchange: (e) => { S.previewOff = !e.target.checked; } }), 'preview bolts'),
       h('label.toggle', { title: 'Show the blade marks (H T at impact, h t a couple of frames later: they aim the ricochet) and the performer points (pink: they hide bolts that pass behind you). Otherwise they only show while you mark or drag them.' }, h('input', { type: 'checkbox', checked: !!S.showMarks, onchange: (e) => { S.showMarks = e.target.checked; } }), 'show marks'),
@@ -804,6 +807,7 @@ function cuesCard() {
 }
 function paintCues() {
   const box = document.getElementById('sb-cues'); if (!box) return;
+  if (!S.inPaint) { S.inPaint = true; try { box.style.minHeight = box.offsetHeight + 'px'; keepScroll(paintCues); } finally { S.inPaint = false; box.style.minHeight = ''; } return; }
   const top = box.querySelector('.sb-cuelist')?.scrollTop || 0;
   renumber(); clear(box); saveSheet(); paintCadence();
   if (!S.cues.length) { box.append(h('p.muted', 'No cues yet. Scan the sound, or add one by hand at the current frame.')); return; }
@@ -914,6 +918,28 @@ function cueRows() {
     i === S.sel ? timingRow(c) : null,
   ))));
 }
+/** Which buttons the ← → keys stand in for: 'cue' (the default) or 'frame', whichever pair you clicked last. */
+function arrowsTo(mode) {
+  if (S.arrows === mode || (!S.arrows && mode === 'cue')) return;
+  S.arrows = mode;
+  document.querySelectorAll('.sb-arrows-cue').forEach((b) => b.classList.toggle('on', mode !== 'frame'));
+  document.querySelectorAll('.sb-arrows-frame').forEach((b) => b.classList.toggle('on', mode === 'frame'));
+  const n = document.getElementById('sb-arrows-note'); if (n) n.textContent = arrowsNote();
+}
+const arrowsNote = () => (S.arrows === 'frame' ? '← → step frames' : '← → go cue to cue');
+/**
+ * Runs fn without the page moving: every scrolling box the studio sits in (and the page) is put back where it was.
+ * A repaint of the cue sheet briefly empties it, which would otherwise drag the page up.
+ */
+function keepScroll(fn) {
+  const boxes = [];
+  for (let el = document.getElementById('sb-body'); el; el = el.parentElement) if (el.scrollHeight > el.clientHeight + 1) boxes.push([el, el.scrollTop]);
+  const se = document.scrollingElement; if (se && !boxes.some(([b]) => b === se)) boxes.push([se, se.scrollTop]);
+  const out = fn();
+  for (const [b, y] of boxes) if (Math.abs(b.scrollTop - y) > 1) b.scrollTop = y;
+  requestAnimationFrame(() => { for (const [b, y] of boxes) if (Math.abs(b.scrollTop - y) > 1) b.scrollTop = y; });
+  return out;
+}
 /** The next or previous cue (by time), selected and shown on its impact frame. */
 function stepCue(d) {
   if (!S.cues.length) return;
@@ -923,8 +949,9 @@ function stepCue(d) {
   else k = clamp(k + d, 0, order.length - 1);
   const i = order[k].i;
   S.videoEl?.pause();
-  S.sel = i; S.aim = null; showAt(times(S.cues[i]).m); paintCues();
-  document.querySelector('#sb-cues .sb-cuelist')?.children[i]?.scrollIntoView({ block: 'nearest' });
+  keepScroll(() => { S.sel = i; S.aim = null; showAt(times(S.cues[i]).m); paintCues(); });
+  const list = document.querySelector('#sb-cues .sb-cuelist'), row = list?.children[i];
+  if (row) { const top = row.offsetTop - list.offsetTop; if (top < list.scrollTop) list.scrollTop = top; else if (top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + row.offsetHeight - list.clientHeight; }
 }
 function select(i, seek) {
   const changed = S.sel !== i;

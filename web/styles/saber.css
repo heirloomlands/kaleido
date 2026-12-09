@@ -153,3 +153,7 @@ button.sb-tl:hover { color: var(--cyan); }
 .sb-more[open] > summary { margin-bottom: 0.7rem; }
 .sb-run-log { margin-top: 0.5rem; }
 .sb-run-log > summary { cursor: pointer; opacity: 0.75; }
+
+/* which arrow buttons the ← → keys drive */
+.sb-arrows-cue.on, .sb-arrows-frame.on { outline: 1px solid rgba(94, 242, 255, 0.7); }
+.sb-arrows-note { font-size: 0.78rem; }

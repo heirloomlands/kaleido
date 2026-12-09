@@ -661,12 +661,26 @@ async function withSound(run, movie) {
   log(run, `sound mixed: ${mixName(mix)}`);
   return picture;
 }
+/**
+ * Every draft gets a file name of its own (draft-<stamp>.mp4). The page plays the current draft while you edit, and
+ * Windows will not let a file that is open be renamed or overwritten, so a new draft never writes over the old one;
+ * older drafts are cleared out afterwards, skipping any still open.
+ */
+const newDraftPath = (run, suffix = '') => path.join(autoDir(), run.id, `draft-${Date.now().toString(36)}${suffix}.mp4`);
+async function clearOldDrafts(run) {
+  const dir = path.join(autoDir(), run.id), keep = new Set([run.draft, run.pictures?.draft].filter(Boolean).map((p) => path.resolve(p)));
+  for (const n of await fsp.readdir(dir).catch(() => [])) {
+    if (!/^draft.*.mp4$/i.test(n) || keep.has(path.resolve(dir, n))) continue;
+    await fsp.unlink(path.join(dir, n)).catch(() => {});   // still open in the page: it goes next time
+  }
+}
 async function draft(run) {
   stage(run, 'drafting', 'rendering a half-size draft');
-  const out = path.join(autoDir(), run.id, 'draft.mp4');
+  const out = newDraftPath(run);
   await ec.renderMovie(jobOf(run), { project: run.project, out, format: 'h264', resolution: 'half' });
   run.pictures = { ...(run.pictures || {}), draft: run.settings.outputs.sound ? await withSound(run, out) : out };
   run.draft = out; run.draftRev = (save(run), run.rev); save(run);
+  await clearOldDrafts(run);
 }
 async function finish(run) {
   const st = run.settings, o = st.outputs;
@@ -915,8 +929,9 @@ export const autoRoutes = [
     r.cues = cp.cues; r.subject = cp.subject; if (cp.cam) r.cam = cp.cam; r.crop = cp.crop; r.rebuild = true; r.stems = null;
     const m = r.checkpoints?.find((x) => x.cid === cid);
     if (m?.draft && fs.existsSync(m.draft)) {
-      const out = path.join(autoDir(), r.id, 'draft.mp4'); await fsp.copyFile(m.draft, out); r.draft = out;
-      if (m.picture && fs.existsSync(m.picture)) { const p = path.join(autoDir(), r.id, 'draft.picture.mp4'); await fsp.copyFile(m.picture, p); r.pictures = { ...(r.pictures || {}), draft: p }; }
+      const out = newDraftPath(r); await fsp.copyFile(m.draft, out); r.draft = out;
+      if (m.picture && fs.existsSync(m.picture)) { const p = out.replace(/.mp4$/, '.picture.mp4'); await fsp.copyFile(m.picture, p); r.pictures = { ...(r.pictures || {}), draft: p }; }
+      clearOldDrafts(r);
     }
     if (m?.draft) { save(r); r.draftRev = r.rev; }
     r.status = 'review'; r.stage = 'waiting for you'; r.why = `Back at "${m?.name || cid}".`; log(r, r.why); save(r);

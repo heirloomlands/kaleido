@@ -30,11 +30,24 @@ export async function mount(el) {
       if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redo(); return; }
     }
-    if (!S?.videoEl || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    // Keys go to the editor unless you are typing. Sliders (the playhead), checkboxes and buttons hold the keyboard
+    // after a click, but nothing is typed into them, so Space and the arrows still drive the editor from there. A
+    // frame-number box takes the arrows (to move the cursor) but not Space. A draft player with its own controls
+    // keeps Space for itself.
+    if (!S?.videoEl || e.ctrlKey || e.metaKey || e.altKey) return;
+    const el = document.activeElement, tag = el?.tagName || '';
+    const typing = tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable || (tag === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit'].includes(el.type));
+    if (e.key === ' ') {
+      if (tag === 'VIDEO' && el !== S.videoEl) return;
+      if (typing && el.type !== 'number') return;
+      e.preventDefault();                                        // never scroll the page
+      if (tag !== 'BODY') el.blur?.();
+      S.videoEl.paused ? S.videoEl.play() : S.videoEl.pause();
+      return;
+    }
+    if (typing) return;
     if (e.key === ',' || e.key === '.') { e.preventDefault(); showFrame(shownFrame() + (e.key === '.' ? 1 : -1)); }
-    if (e.key === ' ' && !/^(BUTTON)$/.test(document.activeElement?.tagName || '')) { e.preventDefault(); S.videoEl.paused ? S.videoEl.play() : S.videoEl.pause(); }
-    if (e.key === ' ' && document.activeElement?.tagName === 'BUTTON') { e.preventDefault(); document.activeElement.blur(); S.videoEl.paused ? S.videoEl.play() : S.videoEl.pause(); }
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { if (document.activeElement?.id === 'sb-videos') return; e.preventDefault(); const d = e.key === 'ArrowRight' ? 1 : -1; if (S.arrows === 'frame') keepScroll(() => showFrame(shownFrame() + d)); else stepCue(d); }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { if (el?.id === 'sb-videos') return; e.preventDefault(); if (tag === 'INPUT') el.blur(); const d = e.key === 'ArrowRight' ? 1 : -1; if (S.arrows === 'frame') keepScroll(() => showFrame(shownFrame() + d)); else stepCue(d); }
   };
   document.addEventListener('keydown', onKey);
   await refresh();
